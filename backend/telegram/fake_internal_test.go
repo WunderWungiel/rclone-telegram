@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ const (
 	mGetMessages     = "GetMessages"
 	mDeleteMessages  = "DeleteMessages"
 	mGetFile         = "GetFile"
+	mGetFileHashes   = "GetFileHashes"
 	mAppConfig       = "AppConfig"
 	mChannelInfo     = "ChannelInfo"
 )
@@ -96,10 +98,12 @@ type fakeTG struct {
 	dropReplyNext map[string]int
 	// expireRefs, when set, expires every file reference at the next
 	// GetFile (once).
-	expireRefs  bool
-	calls       map[string]int
-	inFlight    map[string]*atomic.Int32
-	maxInFlight map[string]int32
+	expireRefs bool
+	// corruptFileHashes makes GetFileHashes answer with wrong hashes.
+	corruptFileHashes bool
+	calls             map[string]int
+	inFlight          map[string]*atomic.Int32
+	maxInFlight       map[string]int32
 }
 
 var _ tgAPI = (*fakeTG)(nil)
@@ -522,6 +526,45 @@ func (f *fakeTG) GetFile(ctx context.Context, dc int, req *tg.UploadGetFileReque
 		return []byte{}, nil
 	}
 	return append([]byte(nil), d.data[off:min(off+limit, size)]...), nil
+}
+
+// GetFileHashes implements tgAPI: up to 8 SHA-256 hashes of 128 KiB blocks.
+func (f *fakeTG) GetFileHashes(ctx context.Context, dc int, req *tg.UploadGetFileHashesRequest) ([]tg.FileHash, error) {
+	end, err := f.begin(ctx, mGetFileHashes)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	loc, ok := req.Location.(*tg.InputDocumentFileLocation)
+	if !ok {
+		return nil, tgErr(400, "LOCATION_INVALID", 0)
+	}
+	d := f.docs[loc.ID]
+	if d == nil || d.accessHash != loc.AccessHash {
+		return nil, tgErr(400, "LOCATION_INVALID", 0)
+	}
+	if string(loc.FileReference) != string(f.fileRef(d)) {
+		return nil, tgErr(400, "FILE_REFERENCE_EXPIRED", 0)
+	}
+	if dc != fakeDC {
+		return nil, tgErr(303, "FILE_MIGRATE", fakeDC)
+	}
+	var out []tg.FileHash
+	for i := range 8 {
+		off := req.Offset + int64(i)*verifyBlockSize
+		if off >= int64(len(d.data)) {
+			break
+		}
+		end := min(off+verifyBlockSize, int64(len(d.data)))
+		sum := sha256.Sum256(d.data[off:end])
+		if f.corruptFileHashes {
+			sum[0] ^= 0xff
+		}
+		out = append(out, tg.FileHash{Offset: off, Limit: int(end - off), Hash: sum[:]})
+	}
+	return out, nil
 }
 
 // AppConfig implements tgAPI.

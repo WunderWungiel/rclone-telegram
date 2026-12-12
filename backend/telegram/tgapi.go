@@ -29,6 +29,8 @@ type tgAPI interface {
 	DeleteMessages(ctx context.Context, ids []int) error
 	// GetFile reads a span of a document stored on data center dc.
 	GetFile(ctx context.Context, dc int, req *tg.UploadGetFileRequest) ([]byte, error)
+	// GetFileHashes returns SHA-256 hashes of 128 KiB blocks of a document.
+	GetFileHashes(ctx context.Context, dc int, req *tg.UploadGetFileHashesRequest) ([]tg.FileHash, error)
 	// AppConfig returns the account's limits.
 	AppConfig(ctx context.Context) (Limits, error)
 	// ChannelInfo returns facts about the channel.

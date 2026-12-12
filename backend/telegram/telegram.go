@@ -104,6 +104,13 @@ func init() {
 			Default:  defaultConcurrency,
 			Advanced: true,
 		}, {
+			Name: "verify_uploads",
+			Help: `Verify each uploaded part against Telegram's SHA-256 hashes.
+
+This costs one upload.getFileHashes call per MiB uploaded.`,
+			Default:  false,
+			Advanced: true,
+		}, {
 			Name:     "flood_wait_max",
 			Help:     "Longest Telegram flood wait to sit out.\n\nA longer wait fails the operation with a retry-after error.",
 			Default:  fs.Duration(10 * time.Minute),
@@ -139,6 +146,7 @@ type Options struct {
 	ChunkSize           fs.SizeSuffix        `config:"chunk_size"`
 	UploadConcurrency   int                  `config:"upload_concurrency"`
 	DownloadConcurrency int                  `config:"download_concurrency"`
+	VerifyUploads       bool                 `config:"verify_uploads"`
 	FloodWaitMax        fs.Duration          `config:"flood_wait_max"`
 	OrphanAge           fs.Duration          `config:"orphan_age"`
 	DBBackupInterval    fs.Duration          `config:"db_backup_interval"`
@@ -289,9 +297,53 @@ func (f *Fs) NewObject(ctx context.Context, remote string) (fs.Object, error) {
 	}
 }
 
-// Put implements fs.Fs. Upload support is added by Task 8.
-func (f *Fs) Put(context.Context, io.Reader, fs.ObjectInfo, ...fs.OpenOption) (fs.Object, error) {
-	return nil, fs.ErrorNotImplemented
+// Put uploads a file of known size.
+func (f *Fs) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
+	return f.put(ctx, in, src, src.Size(), options...)
+}
+
+// PutStream uploads a file whose size is not known in advance.
+func (f *Fs) PutStream(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
+	return f.put(ctx, in, src, -1, options...)
+}
+
+func (f *Fs) put(ctx context.Context, in io.Reader, src fs.ObjectInfo, size int64, _ ...fs.OpenOption) (fs.Object, error) {
+	remote := src.Remote()
+	existing, err := f.NewObject(ctx, remote)
+	switch {
+	case err == nil:
+		return existing, existing.Update(ctx, in, src)
+	case !errors.Is(err, fs.ErrorObjectNotFound):
+		return nil, err
+	}
+	entry, err := f.upload(ctx, remote, in, size, src.ModTime(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return f.object(remote, entry), nil
+}
+
+// upload resolves remote's parent, creating missing directories, and stores
+// the file under it.
+func (f *Fs) upload(ctx context.Context, remote string, in io.Reader, size int64, modTime time.Time) (index.Entry, error) {
+	entry, _, err := f.uploadWith(ctx, remote, in, size, modTime)
+	return entry, err
+}
+
+func (f *Fs) uploadWith(ctx context.Context, remote string, in io.Reader, size int64, modTime time.Time) (index.Entry, index.Effect, error) {
+	parent := path.Dir(remote)
+	if parent == "." {
+		parent = ""
+	}
+	if err := f.Mkdir(ctx, parent); err != nil {
+		return index.Entry{}, index.Effect{}, err
+	}
+	parentEntry, err := f.lookupDir(ctx, parent)
+	if err != nil {
+		return index.Entry{}, index.Effect{}, err
+	}
+	name := f.opt.Enc.FromStandardName(path.Base(remote))
+	return f.s.uploadWith(ctx, parentEntry.ID, name, in, size, modTime)
 }
 
 // Mkdir creates each missing directory from the channel root to dir.
@@ -368,8 +420,9 @@ func (f *Fs) Shutdown(ctx context.Context) error {
 }
 
 var (
-	_ fs.Fs         = (*Fs)(nil)
-	_ fs.ListRer    = (*Fs)(nil)
-	_ fs.Abouter    = (*Fs)(nil)
-	_ fs.Shutdowner = (*Fs)(nil)
+	_ fs.Fs          = (*Fs)(nil)
+	_ fs.ListRer     = (*Fs)(nil)
+	_ fs.PutStreamer = (*Fs)(nil)
+	_ fs.Abouter     = (*Fs)(nil)
+	_ fs.Shutdowner  = (*Fs)(nil)
 )

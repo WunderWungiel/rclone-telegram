@@ -475,6 +475,23 @@ func (a *liveAPI) GetFile(ctx context.Context, dc int, req *tg.UploadGetFileRequ
 	return file.Bytes, nil
 }
 
+// GetFileHashes implements tgAPI.
+func (a *liveAPI) GetFileHashes(ctx context.Context, dc int, req *tg.UploadGetFileHashesRequest) ([]tg.FileHash, error) {
+	client, err := a.conn.ready(ctx)
+	if err != nil {
+		return nil, err
+	}
+	inv, err := client.FileDC(ctx, dc)
+	if err != nil {
+		return nil, a.wrap(err)
+	}
+	hashes, err := tg.NewClient(inv).UploadGetFileHashes(ctx, req)
+	if err != nil {
+		return nil, a.wrap(err)
+	}
+	return hashes, nil
+}
+
 // AppConfig implements tgAPI.
 func (a *liveAPI) AppConfig(ctx context.Context) (Limits, error) {
 	limits := Limits{

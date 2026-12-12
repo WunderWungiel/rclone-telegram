@@ -69,9 +69,18 @@ func (o *Object) Open(context.Context, ...fs.OpenOption) (io.ReadCloser, error) 
 	return nil, fs.ErrorNotImplemented
 }
 
-// Update implements fs.Object. Upload support is added by Task 8.
-func (o *Object) Update(context.Context, io.Reader, fs.ObjectInfo, ...fs.OpenOption) error {
-	return fs.ErrorNotImplemented
+// Update replaces the file's content. The new record is committed before the
+// displaced one is deleted, so readers see one complete version or the other.
+func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ ...fs.OpenOption) error {
+	entry, effect, err := o.fs.uploadWith(ctx, o.remote, in, src.Size(), src.ModTime(ctx))
+	if err != nil {
+		return err
+	}
+	o.id, o.size, o.modTime, o.md5, o.sha1 = entry.ID, entry.Size, entry.ModTime, entry.MD5, entry.SHA1
+	if len(effect.Displaced) > 0 {
+		return o.fs.s.removeEntities(ctx, effect.Displaced...)
+	}
+	return nil
 }
 
 // Remove implements fs.Object. File removal is added by Task 10.

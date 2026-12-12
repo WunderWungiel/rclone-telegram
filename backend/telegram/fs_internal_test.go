@@ -50,9 +50,9 @@ func postFsFile(t *testing.T, fake *fakeTG, parent, name string, size int) recor
 	return rec
 }
 
-func testFs(t *testing.T, opt *Options, fake *fakeTG, root string) *Fs {
+func testFs(t *testing.T, opt *Options, api tgAPI, root string) *Fs {
 	t.Helper()
-	s := testStore(t, t.Context(), opt, fake)
+	s := testStore(t, t.Context(), opt, api)
 	f, err := newFsWith(t.Context(), "test", root, opt, s)
 	require.NoError(t, err)
 	return f
