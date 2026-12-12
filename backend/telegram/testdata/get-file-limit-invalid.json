@@ -1,0 +1,1 @@
+{"elapsed_ms":63,"error":{"argument":0,"code":400,"message":"LIMIT_INVALID","type":"LIMIT_INVALID"},"request":{"_":"upload.getFile","limit":8192,"location":{"_":"inputDocumentFileLocation","access_hash":0,"file_reference":"XFILEREFERENCE","id":5832481144616001550,"thumb_size":""},"offset":1044480,"precise":true},"step":"q15-crossing-1-MiB-precisetrue"}

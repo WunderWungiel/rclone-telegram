@@ -25,8 +25,8 @@ import (
 )
 
 // maxTTLDays is the longest account self-destruct period Telegram
-// accepts. Placeholder until the probe records it as D14.
-const maxTTLDays = 365
+// accepts (D14: 730 days, 24 months).
+const maxTTLDays = 730
 
 // wizardFloodMax is the longest flood wait the wizard sits out; longer
 // ones return an error asking the user to retry later.

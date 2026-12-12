@@ -207,6 +207,26 @@ func (f *fakeTG) post(randomID int64, text string, doc *fakeDoc) tg.UpdatesClass
 	m := &fakeMsg{id: f.lastID, date: int(f.now().Unix()), text: text, doc: doc}
 	f.msgs[m.id] = m
 	f.randomIDs[randomID] = m.id
+	return f.sent(randomID, m)
+}
+
+// duplicate answers a send whose random_id was already used, as Telegram
+// does (D6): the updates of the original message, whatever the new
+// request holds, or RANDOM_ID_DUPLICATE (code 500) once that message is
+// deleted. ok is false if the random_id is new. Must hold f.mu.
+func (f *fakeTG) duplicate(randomID int64) (updates tg.UpdatesClass, ok bool, err error) {
+	id, ok := f.randomIDs[randomID]
+	if !ok {
+		return nil, false, nil
+	}
+	if m := f.msgs[id]; m != nil {
+		return f.sent(randomID, m), true, nil
+	}
+	return nil, true, tgErr(500, "RANDOM_ID_DUPLICATE", 0)
+}
+
+// sent returns the updates answering the send of m. Must hold f.mu.
+func (f *fakeTG) sent(randomID int64, m *fakeMsg) tg.UpdatesClass {
 	return &tg.Updates{
 		Updates: []tg.UpdateClass{
 			&tg.UpdateMessageID{ID: m.id, RandomID: randomID},
@@ -328,8 +348,8 @@ func (f *fakeTG) SendMedia(ctx context.Context, req *tg.MessagesSendMediaRequest
 	defer end()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.randomIDs[req.RandomID]; ok {
-		return nil, tgErr(400, "RANDOM_ID_DUPLICATE", 0)
+	if updates, ok, err := f.duplicate(req.RandomID); ok {
+		return updates, err
 	}
 	if len(req.Message) > f.limits.CaptionMax {
 		return nil, tgErr(400, "MEDIA_CAPTION_TOO_LONG", 0)
@@ -354,8 +374,8 @@ func (f *fakeTG) SendMessage(ctx context.Context, req *tg.MessagesSendMessageReq
 	defer end()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.randomIDs[req.RandomID]; ok {
-		return nil, tgErr(400, "RANDOM_ID_DUPLICATE", 0)
+	if updates, ok, err := f.duplicate(req.RandomID); ok {
+		return updates, err
 	}
 	switch {
 	case req.Message == "":
@@ -756,10 +776,21 @@ func TestFakeHooks(t *testing.T) {
 	if len(f.messages()) != 1 {
 		t.Fatal("a dropped reply takes effect")
 	}
-	if _, err := f.SendMessage(ctx, req); !tgerr.Is(err, "RANDOM_ID_DUPLICATE") {
+	// A resend answers with the original message (D6).
+	res, err := f.SendMessage(ctx, &tg.MessagesSendMessageRequest{Message: "other", RandomID: 7})
+	if err != nil {
 		t.Fatalf("resend: %v", err)
 	}
-	if n := f.callCount(mSendMessage); n != 3 {
+	if msgs := f.messages(); len(msgs) != 1 || res.(*tg.Updates).Updates[0].(*tg.UpdateMessageID).ID != msgs[0].GetID() {
+		t.Fatal("a resend must answer with the original message and add none")
+	}
+	if err := f.DeleteMessages(ctx, []int{f.messages()[0].GetID()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.SendMessage(ctx, req); !tgerr.Is(err, "RANDOM_ID_DUPLICATE") {
+		t.Fatalf("resend after delete: %v", err)
+	}
+	if n := f.callCount(mSendMessage); n != 4 {
 		t.Fatalf("calls %d", n)
 	}
 	if f.maxInFlight[mSendMessage] != 1 || f.inFlight[mSendMessage].Load() != 0 {

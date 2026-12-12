@@ -39,7 +39,7 @@ type fakeAuth struct {
 }
 
 func newFakeAuth(m configmap.Mapper) *fakeAuth {
-	return &fakeAuth{m: m, creator: true, hasGenesis: true, ttl: 365}
+	return &fakeAuth{m: m, creator: true, hasGenesis: true, ttl: maxTTLDays}
 }
 
 func (f *fakeAuth) SendCode(ctx context.Context, phone string) (string, error) {

@@ -20,9 +20,13 @@ import (
 )
 
 const (
-	// Request rate of the ratelimit middleware, until D13 replaces them.
-	defaultRateInterval = 50 * time.Millisecond
-	defaultRateBurst    = 10
+	// Request rate of the ratelimit middleware, per D13: a safety net
+	// over all methods (50 requests/s, bursts of 32). Telegram's limits
+	// are per method (sendMessage floods after a burst of about 20 and
+	// sustains about 3/s; 170 getMessages/s and upload pieces at full
+	// line speed didn't flood), so the floodwait.Waiter does the pacing.
+	defaultRateInterval = 20 * time.Millisecond
+	defaultRateBurst    = 32
 
 	// maxStartFailures is how many consecutive failed starts make API
 	// calls fail instead of waiting for the next start.
@@ -35,7 +39,8 @@ const (
 	// floodNoticeWait is the shortest flood wait logged at NOTICE level.
 	floodNoticeWait = 30 * time.Second
 
-	// maxDeleteIDs is the most ids channels.deleteMessages takes.
+	// maxDeleteIDs is the most ids one channels.deleteMessages call
+	// sends (D9: 100 is accepted).
 	maxDeleteIDs = 100
 )
 
