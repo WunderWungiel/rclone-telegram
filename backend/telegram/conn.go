@@ -508,26 +508,7 @@ func (a *liveAPI) AppConfig(ctx context.Context) (Limits, error) {
 	if err != nil {
 		return limits, a.wrap(err)
 	}
-	if cfg, ok := res.(*tg.HelpAppConfig); ok {
-		if obj, ok := cfg.Config.(*tg.JSONObject); ok {
-			for _, kv := range obj.Value {
-				n, ok := kv.Value.(*tg.JSONNumber)
-				if !ok || n.Value <= 0 {
-					continue
-				}
-				switch kv.Key {
-				case "upload_max_fileparts_default":
-					limits.MaxParts = int(n.Value)
-				case "upload_max_fileparts_premium":
-					limits.MaxPartsPremium = int(n.Value)
-				case "caption_length_limit_default":
-					limits.CaptionMax = int(n.Value)
-				case "message_length_max":
-					limits.MessageMax = int(n.Value)
-				}
-			}
-		}
-	}
+	applyAppConfig(res, &limits)
 	full, err := api.UsersGetFullUser(ctx, &tg.InputUserSelf{})
 	if err != nil {
 		return limits, a.wrap(err)
@@ -538,6 +519,36 @@ func (a *liveAPI) AppConfig(ctx context.Context) (Limits, error) {
 		}
 	}
 	return limits, nil
+}
+
+// applyAppConfig copies the account limits from help.getAppConfig. Captions
+// and messages deliberately use the default limits even for Premium, because
+// Premium can lapse.
+func applyAppConfig(res tg.HelpAppConfigClass, limits *Limits) {
+	cfg, ok := res.(*tg.HelpAppConfig)
+	if !ok {
+		return
+	}
+	obj, ok := cfg.Config.(*tg.JSONObject)
+	if !ok {
+		return
+	}
+	for _, kv := range obj.Value {
+		n, ok := kv.Value.(*tg.JSONNumber)
+		if !ok || n.Value <= 0 {
+			continue
+		}
+		switch kv.Key {
+		case "upload_max_fileparts_default":
+			limits.MaxParts = int(n.Value)
+		case "upload_max_fileparts_premium":
+			limits.MaxPartsPremium = int(n.Value)
+		case "caption_length_limit_default":
+			limits.CaptionMax = int(n.Value)
+		case "message_length_limit_default":
+			limits.MessageMax = int(n.Value)
+		}
+	}
 }
 
 // ChannelInfo implements tgAPI.

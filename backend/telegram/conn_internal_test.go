@@ -2,7 +2,9 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -238,4 +240,35 @@ func TestLiveConnAPIHonoursContext(t *testing.T) {
 	defer cancel()
 	_, err := c.API(ctx)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestApplyAppConfigUsesRecordedLimits(t *testing.T) {
+	raw, err := os.ReadFile("testdata/app-config.json")
+	require.NoError(t, err)
+	var doc struct {
+		Answer struct {
+			Config struct {
+				Value []struct {
+					Key   string `json:"key"`
+					Value struct {
+						Value any `json:"value"`
+					} `json:"value"`
+				} `json:"value"`
+			} `json:"config"`
+		} `json:"answer"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	var values []tg.JSONObjectValue
+	for _, kv := range doc.Answer.Config.Value {
+		n, ok := kv.Value.Value.(float64)
+		if !ok {
+			continue
+		}
+		values = append(values, tg.JSONObjectValue{Key: kv.Key, Value: &tg.JSONNumber{Value: n}})
+	}
+	limits := Limits{}
+	applyAppConfig(&tg.HelpAppConfig{Config: &tg.JSONObject{Value: values}}, &limits)
+	assert.Equal(t, 4000, limits.MaxParts)
+	assert.Equal(t, 1024, limits.CaptionMax)
+	assert.Equal(t, 4096, limits.MessageMax)
 }

@@ -42,7 +42,7 @@ type Limits struct {
 	MaxParts        int  // upload_max_fileparts_default
 	MaxPartsPremium int  // upload_max_fileparts_premium
 	CaptionMax      int  // caption_length_limit_default
-	MessageMax      int  // message_length_max
+	MessageMax      int  // message_length_limit_default
 	Premium         bool // the account has Telegram Premium
 }
 

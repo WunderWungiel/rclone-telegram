@@ -618,3 +618,26 @@ func TestPutStreamLargeParts(t *testing.T) {
 	require.Len(t, parts, 2)
 	require.Equal(t, 2, parts[1].Count)
 }
+
+func TestPutStreamChecksNameBeforeUpload(t *testing.T) {
+	ctx := t.Context()
+	fake := newFakeTG(t)
+	postStoreGenesis(t, fake)
+	opt := storeOptions(t)
+	opt.ChunkSize = 1 << 20
+	f := testFs(t, &opt, fake, "")
+
+	longName := strings.Repeat("a", 700)
+	before := fake.callCount(mSaveFilePart) + fake.callCount(mSaveBigFilePart) + fake.callCount(mSendMedia)
+	_, err := f.PutStream(ctx, bytes.NewReader(uploadTestData(2<<20)), uploadSrc(longName, -1, time.Now()))
+	require.ErrorIs(t, err, fs.ErrorFileNameTooLong)
+	after := fake.callCount(mSaveFilePart) + fake.callCount(mSaveBigFilePart) + fake.callCount(mSendMedia)
+	require.Equal(t, before, after, "no upload RPCs before the name check")
+
+	shortName := strings.Repeat("b", 400)
+	data := uploadTestData(1000)
+	obj, err := f.PutStream(ctx, bytes.NewReader(data), uploadSrc(shortName, -1, time.Now()))
+	require.NoError(t, err)
+	require.Equal(t, int64(len(data)), obj.Size())
+	require.Equal(t, data, objectBytes(t, ctx, fake, f, shortName))
+}

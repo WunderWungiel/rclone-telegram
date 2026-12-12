@@ -119,6 +119,19 @@ func (s *store) checkMessage(r record.Record) error {
 	return nil
 }
 
+// checkUnknownCaption rejects grossly over-long PutStream names before any
+// upload. When the count and size are known, the exact last-part check still
+// runs; this only avoids streaming a whole file that cannot fit.
+func (s *store) checkUnknownCaption(fid, parentID, name string) error {
+	const huge = int64(1 << 50)
+	return s.checkCaption(record.Record{
+		K: record.KindPart, ID: fid, Index: 9_999_998, Count: 9_999_999,
+		Offset: huge, PartSize: 1 << 30, Size: huge + 1<<30,
+		Parent: parentID, Name: name, ModTime: time.Now().UnixNano(),
+		MD5: strings.Repeat("0", 32), SHA1: strings.Repeat("0", 40),
+	})
+}
+
 type uploadedPart struct {
 	fileID int64
 	pieces int
@@ -297,6 +310,9 @@ func (s *store) uploadStream(ctx context.Context, parentID, name string, in io.R
 		return index.Entry{}, index.Effect{}, err
 	}
 	fid := record.NewID()
+	if err := s.checkUnknownCaption(fid, parentID, name); err != nil {
+		return index.Entry{}, index.Effect{}, err
+	}
 
 	m := s.begin()
 	defer s.end(m)

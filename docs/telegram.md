@@ -24,8 +24,9 @@ Runs:
 `help.getAppConfig`: `upload_max_fileparts_default` 4000,
 `upload_max_fileparts_premium` 8000, so one part is at most 4000 × 512 KiB
 = 2000 MiB (4000 MiB with Premium). `caption_length_limit_default` 1024,
-`caption_length_limit_premium` 4096; `help.getConfig` gives
-`caption_length_max` 1024 and `message_length_max` 4096. A caption of
+`caption_length_limit_premium` 4096; `help.getAppConfig` gives
+`message_length_limit_default` 4096 and `message_length_limit_premium`
+8192. A caption of
 exactly 1024 characters was accepted and one of 1025 was refused with
 `400 MEDIA_CAPTION_TOO_LONG`. Records are ASCII, so characters = bytes.
 
@@ -175,7 +176,7 @@ Later tasks say "per Dn" and implement the branch named here.
 
 | D | Observed | Branch taken |
 |---|---|---|
-| D1 | Parts: 4000 × 512 KiB = 2000 MiB (8000 with Premium). Caption limit 1024 (4096 Premium), message limit 4096; 1024 accepted, 1025 → `MEDIA_CAPTION_TOO_LONG`. | `chunk_size` is clamped to `upload_max_fileparts × 512 KiB` of the account (default 1 GiB stays). The caption budget is always `caption_length_limit_default` (1024), even with Premium, which can lapse; text records use `message_length_max` (4096). An encoded record over its limit → `fs.ErrorFileNameTooLong` before sending (worst case leaves 473 name bytes for a last part). |
+| D1 | Parts: 4000 × 512 KiB = 2000 MiB (8000 with Premium). Caption limit 1024 (4096 Premium), message limit 4096; 1024 accepted, 1025 → `MEDIA_CAPTION_TOO_LONG`. | `chunk_size` is clamped to `upload_max_fileparts × 512 KiB` of the account (default 1 GiB stays). The caption budget is always `caption_length_limit_default` (1024), even with Premium, which can lapse; text records use `message_length_limit_default` (4096). An encoded record over its limit → `fs.ErrorFileNameTooLong` before sending (worst case leaves 473 name bytes for a last part). |
 | D2 | Upload of 256 MiB: one connection tops out at ~3 MiB/s from 2 pieces in flight; a pool of 4 reaches 4.5 (4 in flight) and 5.1 MiB/s (8). No flood or premium flood waits. | `upload_concurrency` default 4. Upload pieces go through a pool of 4 connections to the home DC (`client.Pool(4)`, wrapped in the same waiter and rate limiter), shared by the store. |
 | D3 | Download: 2.3 / 3.3 / 3.6 / 2.4 MiB/s at 1 / 2 / 4 / 8 spans; documents on the home DC 4; no flood waits. | `download_concurrency` default 4; `FilePoolSize` = `download_concurrency`; reads go through `client.FileDC(doc.dc_id)` (R6), which handles another DC if it ever happens. |
 | D4 | `file_reference` is 33 bytes (`0x06…`); a re-read may or may not change it; a fresh document's `getFile` accepted wrong and empty references; the original reference still worked after 1 h (the message then carried a new one). No expiry error could be provoked. | Cache `file_ref` in `parts` (it is needed for Copy, D8) and use it; on `FILE_REFERENCE_EXPIRED`/`_INVALID` refetch the message once with `channels.getMessages`, store the new reference and retry (Review Focus 5). Never refresh pre-emptively. |
