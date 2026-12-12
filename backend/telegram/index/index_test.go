@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -34,6 +35,27 @@ func TestOpenFresh(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, n)
 	require.NoError(t, ix.IntegrityCheck(ctx))
+}
+
+func TestOpenOddPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a?b#c%20d e")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	path := filepath.Join(dir, "index?x=1#y.db")
+	ix, err := Open(path, 42)
+	require.NoError(t, err)
+	apply(t, ix, singleFile(1, record.NewID(), record.RootID, "x"))
+	require.NoError(t, ix.Close())
+	_, err = os.Stat(path)
+	require.NoError(t, err, "database not created at the exact path")
+	ix, err = Open(path, 42)
+	require.NoError(t, err)
+	defer func() { _ = ix.Close() }()
+	_, err = ix.Lookup(context.Background(), "x")
+	require.NoError(t, err)
+	// The pragmas from the DSN still apply.
+	var mode string
+	require.NoError(t, ix.db.QueryRow(`PRAGMA journal_mode`).Scan(&mode))
+	assert.Equal(t, "wal", mode)
 }
 
 func TestWrongChannel(t *testing.T) {
@@ -209,6 +231,7 @@ func TestBookkeeping(t *testing.T) {
 	assert.Equal(t, f, owner)
 
 	require.NoError(t, ix.SetFileRef(ctx, 7, []byte("new")))
+	assert.ErrorIs(t, ix.SetFileRef(ctx, 999, []byte("x")), ErrNotFound)
 	parts, err := ix.Parts(ctx, f)
 	require.NoError(t, err)
 	require.Len(t, parts, 1)

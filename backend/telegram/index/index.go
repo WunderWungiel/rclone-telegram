@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -77,7 +78,11 @@ type Part struct {
 
 // Open opens or creates the index at path for the channel channelID.
 func Open(path string, channelID int64) (*Index, error) {
-	db, err := sql.Open("sqlite", path+dsnPragmas)
+	dsn, err := fileURI(path)
+	if err != nil {
+		return nil, fmt.Errorf("telegram: index: open: %w", err)
+	}
+	db, err := sql.Open("sqlite", dsn+dsnPragmas)
 	if err != nil {
 		return nil, fmt.Errorf("telegram: index: open: %w", err)
 	}
@@ -87,6 +92,21 @@ func Open(path string, channelID int64) (*Index, error) {
 		return nil, err
 	}
 	return ix, nil
+}
+
+// fileURI returns path as an SQLite file: URI, percent-escaped so that
+// characters such as '?', '#' and '%' in the path are not taken as the
+// start of the query or fragment.
+func fileURI(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	p := filepath.ToSlash(abs)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p // Windows: C:/x -> /C:/x
+	}
+	return "file://" + (&url.URL{Path: p}).EscapedPath(), nil
 }
 
 func (ix *Index) init(ctx context.Context, channelID int64) error {
@@ -260,10 +280,14 @@ func (ix *Index) SetFileRef(ctx context.Context, msgID int, ref []byte) error {
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		return ErrNotFound
 	}
-	return err
+	return nil
 }
 
 // Usage returns the total size and the number of complete files, bound

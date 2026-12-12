@@ -185,6 +185,17 @@ func TestCompletionNeedsContiguousParts(t *testing.T) {
 	inc, err := ix.Incomplete(ctx, 1<<62)
 	require.NoError(t, err)
 	assert.Equal(t, []string{f}, inc)
+
+	// Sizes sum to sz (10+10+10 = 30) but the offsets 0, 5, 20 overlap
+	// and leave a gap: only the offset check rejects this.
+	g := record.NewID()
+	apply(t, ix,
+		msg(4, partRec(g, 0, 0, 10)),
+		msg(5, partRec(g, 1, 5, 10)),
+		msg(6, lastRec(g, 2, 20, 10, record.RootID, "g")),
+	)
+	_, err = ix.Lookup(ctx, "g")
+	assert.ErrorIs(t, err, ErrNotFound)
 }
 
 func TestOverwriteDisplaces(t *testing.T) {
