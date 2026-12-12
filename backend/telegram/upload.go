@@ -204,33 +204,20 @@ func (s *store) uploadEmpty(ctx context.Context, parentID, name string, modTime 
 		K: record.KindEmpty, ID: fid, Parent: parentID, Name: name,
 		ModTime: modTime.UnixNano(), MD5: emptyMD5, SHA1: emptySHA1, Nonce: record.NewNonce(),
 	}
-	if err := s.checkMessage(rec); err != nil {
-		return index.Entry{}, index.Effect{}, err
-	}
-
 	m := s.begin()
 	defer s.end(m)
+	s.dirMu.Lock()
+	defer s.dirMu.Unlock()
+	if err := s.checkFileTarget(ctx, parentID, name); err != nil {
+		return index.Entry{}, index.Effect{}, err
+	}
 	success := false
-	defer s.cleanupUpload(ctx, fid, &success, &err)
+	defer s.cleanupIncompleteFile(ctx, fid, &success, &err)
 
-	msg, err := s.send(ctx, m, rec, nil)
+	effect, err = s.writeJournal(ctx, m, rec)
 	if err != nil {
 		return index.Entry{}, index.Effect{}, err
 	}
-	applied := false
-	defer func() {
-		if applied {
-			return
-		}
-		if dErr := s.discardSent(ctx, msg.ID); dErr != nil {
-			err = errors.Join(err, fmt.Errorf("telegram: discarding the failed upload record: %w", dErr))
-		}
-	}()
-	effect, err = s.apply(ctx, msg)
-	if err != nil {
-		return index.Entry{}, index.Effect{}, err
-	}
-	applied = true
 	if effect.Bound != fid {
 		return index.Entry{}, index.Effect{}, errUploadLost
 	}
@@ -238,14 +225,14 @@ func (s *store) uploadEmpty(ctx context.Context, parentID, name string, modTime 
 	return entryFor(fid, parentID, name, 0, modTime.UnixNano(), emptyMD5, emptySHA1), effect, nil
 }
 
-func (s *store) cleanupUpload(ctx context.Context, fid string, success *bool, err *error) {
+func (s *store) cleanupIncompleteFile(ctx context.Context, fid string, success *bool, err *error) {
 	if *success {
 		return
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	if rmErr := s.removeEntities(cleanupCtx, fid); rmErr != nil {
-		*err = errors.Join(*err, fmt.Errorf("telegram: cleaning up the failed upload: %w", rmErr))
+		*err = errors.Join(*err, fmt.Errorf("telegram: cleaning up the incomplete file: %w", rmErr))
 	}
 }
 
@@ -268,7 +255,7 @@ func (s *store) uploadKnown(ctx context.Context, parentID, name string, in io.Re
 	m := s.begin()
 	defer s.end(m)
 	success := false
-	defer s.cleanupUpload(ctx, fid, &success, &err)
+	defer s.cleanupIncompleteFile(ctx, fid, &success, &err)
 
 	r := bufio.NewReader(in)
 	fileMD5, fileSHA1 := md5.New(), sha1.New()
@@ -317,7 +304,7 @@ func (s *store) uploadStream(ctx context.Context, parentID, name string, in io.R
 	m := s.begin()
 	defer s.end(m)
 	success := false
-	defer s.cleanupUpload(ctx, fid, &success, &err)
+	defer s.cleanupIncompleteFile(ctx, fid, &success, &err)
 
 	fileMD5, fileSHA1 := md5.New(), sha1.New()
 	var offset int64
@@ -622,6 +609,12 @@ func (s *store) savePiece(ctx context.Context, fileID int64, index, total int, d
 func (s *store) sendPart(ctx context.Context, m *mutation, fid, parentID, name string, idx int, offset, length, totalSize int64, modTime time.Time, isLast bool, count int, md5sum, sha1sum string, part uploadedPart) (effect index.Effect, err error) {
 	rec := record.Record{K: record.KindPart, ID: fid, Index: idx, Offset: offset, PartSize: length}
 	if isLast {
+		// Directory operations and the final binding share the same lock.
+		s.dirMu.Lock()
+		defer s.dirMu.Unlock()
+		if err := s.checkFileTarget(ctx, parentID, name); err != nil {
+			return index.Effect{}, err
+		}
 		rec.Count = count
 		rec.Parent = parentID
 		rec.Name = name

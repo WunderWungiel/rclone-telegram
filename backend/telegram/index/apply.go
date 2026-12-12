@@ -301,7 +301,7 @@ func (a *applier) bind(id, parent, name string, v int) error {
 	if err != nil || !ok || v <= e.version {
 		return err
 	}
-	ok, err = a.reachable(parent, id)
+	ok, err = a.validParent(parent, id)
 	if err != nil {
 		return err
 	}
@@ -336,10 +336,11 @@ func (a *applier) unbind(id string, v int) error {
 	return a.exec(`UPDATE entities SET parent = NULL, name = NULL, version = ? WHERE id = ?`, v, id)
 }
 
-// reachable reports whether dir is a directory reachable from the root
-// without passing through id, so that binding id inside it neither hides
-// id nor makes a cycle.
-func (a *applier) reachable(dir, id string) (bool, error) {
+// validParent checks that dir is a directory and that the binding makes
+// no cycle. During replay, an old parent may have been deleted after a
+// move. Keep children attached to their directory while it is unbound so
+// that replaying its later move restores the whole subtree.
+func (a *applier) validParent(dir, id string) (bool, error) {
 	for range maxDepth {
 		if dir == record.RootID {
 			return true, nil
@@ -356,8 +357,11 @@ func (a *applier) reachable(dir, id string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if kind != kindDir || !parent.Valid {
+		if kind != kindDir {
 			return false, nil
+		}
+		if !parent.Valid {
+			return true, nil
 		}
 		dir = parent.String
 	}

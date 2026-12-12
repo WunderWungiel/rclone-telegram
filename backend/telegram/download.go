@@ -91,24 +91,25 @@ type downloadReader struct {
 
 // Open implements fs.Object.
 func (o *Object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
-	fs.FixRangeOption(options, o.size)
-	off, end := int64(0), o.size
+	entry := o.entry.Load()
+	fs.FixRangeOption(options, entry.Size)
+	off, end := int64(0), entry.Size
 	for _, option := range options {
 		if rangeOption, ok := option.(*fs.RangeOption); ok {
 			var limit int64
-			off, limit = rangeOption.Decode(o.size)
+			off, limit = rangeOption.Decode(entry.Size)
 			if limit < 0 {
-				end = o.size
+				end = entry.Size
 			} else {
-				end = min(off+limit, o.size)
+				end = min(off+limit, entry.Size)
 			}
 			break
 		}
 	}
 	off = max(off, 0)
-	end = max(min(end, o.size), off)
+	end = max(min(end, entry.Size), off)
 
-	parts, err := o.fs.s.idx.Parts(ctx, o.id)
+	parts, err := o.fs.s.idx.Parts(ctx, entry.ID)
 	if err != nil {
 		return nil, err
 	}

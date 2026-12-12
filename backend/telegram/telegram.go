@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gotd/td/tg"
 	"github.com/rclone/rclone/backend/overview"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
@@ -347,18 +348,21 @@ func (f *Fs) uploadWith(ctx context.Context, remote string, in io.Reader, size i
 
 // Mkdir creates each missing directory from the channel root to dir.
 func (f *Fs) Mkdir(ctx context.Context, dir string) error {
-	encoded := f.indexPath(dir)
+	m := f.s.begin()
+	defer f.s.end(m)
+	f.s.dirMu.Lock()
+	defer f.s.dirMu.Unlock()
+	return f.s.mkdirLocked(ctx, m, f.indexPath(dir))
+}
+
+// mkdirLocked creates an encoded path while the caller holds dirMu.
+func (s *store) mkdirLocked(ctx context.Context, m *mutation, encoded string) error {
 	if encoded == "" {
 		return nil
 	}
-	f.s.dirMu.Lock()
-	defer f.s.dirMu.Unlock()
-
-	m := f.s.begin()
-	defer f.s.end(m)
 	parent := record.RootID
 	for name := range strings.SplitSeq(encoded, "/") {
-		entry, err := f.s.idx.Child(ctx, parent, name)
+		entry, err := s.idx.Child(ctx, parent, name)
 		if err == nil {
 			if entry.Kind != string(record.KindDir) {
 				return fs.ErrorIsFile
@@ -373,14 +377,7 @@ func (f *Fs) Mkdir(ctx context.Context, dir string) error {
 			K: record.KindDir, ID: record.NewID(), Parent: parent, Name: name,
 			ModTime: time.Now().UnixNano(), Nonce: record.NewNonce(),
 		}
-		if err := f.s.checkMessage(rec); err != nil {
-			return err
-		}
-		msg, err := f.s.send(ctx, m, rec, nil)
-		if err != nil {
-			return err
-		}
-		if _, err := f.s.apply(ctx, msg); err != nil {
+		if _, err := s.writeJournal(ctx, m, rec); err != nil {
 			return err
 		}
 		parent = rec.ID
@@ -390,6 +387,8 @@ func (f *Fs) Mkdir(ctx context.Context, dir string) error {
 
 // Rmdir removes an empty directory and its Telegram records.
 func (f *Fs) Rmdir(ctx context.Context, dir string) error {
+	m := f.s.begin()
+	defer f.s.end(m)
 	f.s.dirMu.Lock()
 	defer f.s.dirMu.Unlock()
 
@@ -405,6 +404,261 @@ func (f *Fs) Rmdir(ctx context.Context, dir string) error {
 		return fs.ErrorDirectoryNotEmpty
 	}
 	return err
+}
+
+// mutationTarget resolves or creates the parent of an encoded destination.
+func (s *store) mutationTarget(ctx context.Context, m *mutation, encoded string) (index.Entry, string, error) {
+	parent, name := path.Split(encoded)
+	parent = strings.TrimSuffix(parent, "/")
+	if err := s.mkdirLocked(ctx, m, parent); err != nil {
+		return index.Entry{}, "", err
+	}
+	entry, err := s.idx.Lookup(ctx, parent)
+	return entry, name, err
+}
+
+func (s *store) checkFileTarget(ctx context.Context, parent, name string) error {
+	entry, err := s.idx.Child(ctx, parent, name)
+	if errors.Is(err, index.ErrNotFound) {
+		return nil
+	}
+	if err == nil && entry.Kind == string(record.KindDir) {
+		return fs.ErrorIsDir
+	}
+	return err
+}
+
+// writeJournal sends and applies a text record within the caller's mutation.
+func (s *store) writeJournal(ctx context.Context, m *mutation, rec record.Record) (index.Effect, error) {
+	if err := s.checkMessage(rec); err != nil {
+		return index.Effect{}, err
+	}
+	msg, err := s.send(ctx, m, rec, nil)
+	if err != nil {
+		return index.Effect{}, err
+	}
+	return s.applySent(ctx, msg)
+}
+
+func (s *store) applySent(ctx context.Context, msg index.Msg) (index.Effect, error) {
+	effect, err := s.apply(ctx, msg)
+	if err != nil {
+		return index.Effect{}, errors.Join(err, s.discardSent(ctx, msg.ID))
+	}
+	return effect, nil
+}
+
+// Copy creates a new file using the source's existing Telegram documents.
+func (f *Fs) Copy(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
+	o, ok := src.(*Object)
+	if !ok || o.fs.s != f.s {
+		return nil, fs.ErrorCantCopy
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	s := f.s
+	m := s.begin()
+	defer s.end(m)
+	s.dirMu.Lock()
+	defer s.dirMu.Unlock()
+
+	entry, err := o.sourceEntry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	parent, name, err := s.mutationTarget(ctx, m, f.indexPath(remote))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkFileTarget(ctx, parent.ID, name); err != nil {
+		return nil, err
+	}
+	if parent.ID == entry.Parent && name == entry.Name {
+		return f.object(remote, entry), nil
+	}
+	fid := record.NewID()
+	var effect index.Effect
+	if entry.Size == 0 {
+		effect, err = s.writeJournal(ctx, m, record.Record{
+			K: record.KindEmpty, ID: fid, Parent: parent.ID, Name: name, ModTime: entry.ModTime,
+			MD5: entry.MD5, SHA1: entry.SHA1, Nonce: record.NewNonce(),
+		})
+	} else {
+		effect, err = s.copyParts(ctx, m, fid, entry, parent.ID, name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if effect.Bound != fid {
+		return nil, errors.New("telegram: copy lost its binding")
+	}
+	if err := s.removeEntitiesBestEffort(ctx, effect.Displaced...); err != nil {
+		return nil, err
+	}
+	entry.ID, entry.Parent, entry.Name = fid, parent.ID, name
+	return f.object(remote, entry), nil
+}
+
+func (s *store) copyParts(ctx context.Context, m *mutation, fid string, src index.Entry, parent, name string) (effect index.Effect, err error) {
+	parts, err := s.idx.Parts(ctx, src.ID)
+	if err != nil {
+		return index.Effect{}, err
+	}
+	if len(parts) == 0 {
+		return index.Effect{}, fmt.Errorf("%w: no parts for %q, run rclone backend fsck", ErrDataMissing, src.Name)
+	}
+	last := parts[len(parts)-1]
+	completion := record.Record{
+		K: record.KindPart, ID: fid, Index: last.Idx, Count: len(parts), Offset: last.Offset, PartSize: last.Size,
+		Parent: parent, Name: name, Size: src.Size, ModTime: src.ModTime, MD5: src.MD5, SHA1: src.SHA1,
+	}
+	if err := s.checkCaption(completion); err != nil {
+		return index.Effect{}, err
+	}
+	success := false
+	defer s.cleanupIncompleteFile(ctx, fid, &success, &err)
+	for i, part := range parts {
+		rec := record.Record{K: record.KindPart, ID: fid, Index: part.Idx, Offset: part.Offset, PartSize: part.Size}
+		if i == len(parts)-1 {
+			rec = completion
+		}
+		msg, err := s.sendCopyPart(ctx, m, rec, part)
+		if err != nil {
+			return index.Effect{}, err
+		}
+		if msg.Doc == nil || msg.Doc.ID != part.Doc.ID || msg.Doc.Size != part.Size {
+			return index.Effect{}, errors.Join(errors.New("telegram: copy returned an unexpected document"), s.discardSent(ctx, msg.ID))
+		}
+		effect, err = s.applySent(ctx, msg)
+		if err != nil {
+			return index.Effect{}, err
+		}
+	}
+	if effect.Bound != fid {
+		return index.Effect{}, errors.New("telegram: copy lost its binding")
+	}
+	success = true
+	return effect, nil
+}
+
+func (s *store) sendCopyPart(ctx context.Context, m *mutation, rec record.Record, part index.Part) (index.Msg, error) {
+	doc := &tg.InputDocument{ID: part.Doc.ID, AccessHash: part.Doc.AccessHash, FileReference: part.Doc.FileRef}
+	media := &tg.InputMediaDocument{ID: doc}
+	msg, err := s.send(ctx, m, rec, media)
+	if classify(err) != classFileRef {
+		return msg, err
+	}
+	part, err = s.refreshPart(ctx, part)
+	if err != nil {
+		return index.Msg{}, err
+	}
+	doc.FileReference = part.Doc.FileRef
+	return s.send(ctx, m, rec, media)
+}
+
+// Move renames a file, replacing the destination file if it exists.
+func (f *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
+	o, ok := src.(*Object)
+	if !ok || o.fs.s != f.s {
+		return nil, fs.ErrorCantMove
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	s := f.s
+	m := s.begin()
+	defer s.end(m)
+	s.dirMu.Lock()
+	defer s.dirMu.Unlock()
+
+	entry, err := o.sourceEntry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	parent, name, err := s.mutationTarget(ctx, m, f.indexPath(remote))
+	if err != nil {
+		return nil, err
+	}
+	if parent.ID == entry.Parent && name == entry.Name {
+		return f.object(remote, entry), nil
+	}
+	if err := s.checkFileTarget(ctx, parent.ID, name); err != nil {
+		return nil, err
+	}
+	if err := s.moveEntity(ctx, m, entry.ID, parent.ID, name); err != nil {
+		return nil, err
+	}
+	entry.Parent, entry.Name = parent.ID, name
+	return f.object(remote, entry), nil
+}
+
+func (s *store) moveEntity(ctx context.Context, m *mutation, id, parent, name string) error {
+	effect, err := s.writeJournal(ctx, m, record.Record{
+		K: record.KindMove, ID: id, Parent: parent, Name: name, Nonce: record.NewNonce(),
+	})
+	if err != nil {
+		return err
+	}
+	if effect.Bound != id {
+		return errors.New("telegram: move lost its binding")
+	}
+	return s.removeEntitiesBestEffort(ctx, effect.Displaced...)
+}
+
+// DirMove renames a subtree without rewriting the records of its children.
+func (f *Fs) DirMove(ctx context.Context, src fs.Fs, srcRemote, dstRemote string) error {
+	srcFs, ok := src.(*Fs)
+	if !ok || srcFs.s != f.s {
+		return fs.ErrorCantDirMove
+	}
+	s := f.s
+	m := s.begin()
+	defer s.end(m)
+	s.dirMu.Lock()
+	defer s.dirMu.Unlock()
+
+	dst := f.indexPath(dstRemote)
+	if _, err := s.idx.Lookup(ctx, dst); !errors.Is(err, index.ErrNotFound) {
+		if err == nil {
+			return fs.ErrorDirExists
+		}
+		return err
+	}
+	entry, err := srcFs.lookupDir(ctx, srcRemote)
+	if err != nil {
+		return err
+	}
+	if entry.ID == record.RootID || strings.HasPrefix(dst, srcFs.indexPath(srcRemote)+"/") {
+		return fs.ErrorCantDirMove
+	}
+	parent, name, err := s.mutationTarget(ctx, m, dst)
+	if err != nil {
+		return err
+	}
+	return s.moveEntity(ctx, m, entry.ID, parent.ID, name)
+}
+
+// Purge removes a subtree and deletes its queued messages from Telegram.
+func (f *Fs) Purge(ctx context.Context, dir string) error {
+	s := f.s
+	m := s.begin()
+	defer s.end(m)
+	s.dirMu.Lock()
+	defer s.dirMu.Unlock()
+
+	entry, err := f.lookupDir(ctx, dir)
+	if errors.Is(err, fs.ErrorDirNotFound) {
+		// An earlier purge can have removed the subtree and left its messages queued.
+		if deleteErr := s.flushDeletes(ctx); deleteErr != nil {
+			return deleteErr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.idx.RemoveSubtree(ctx, entry.ID); err != nil {
+		return err
+	}
+	return s.flushDeletes(ctx)
 }
 
 // About reports the bytes and object count recorded in the index.
@@ -425,6 +679,10 @@ var (
 	_ fs.Fs          = (*Fs)(nil)
 	_ fs.ListRer     = (*Fs)(nil)
 	_ fs.PutStreamer = (*Fs)(nil)
+	_ fs.Copier      = (*Fs)(nil)
+	_ fs.Mover       = (*Fs)(nil)
+	_ fs.DirMover    = (*Fs)(nil)
+	_ fs.Purger      = (*Fs)(nil)
 	_ fs.Abouter     = (*Fs)(nil)
 	_ fs.Shutdowner  = (*Fs)(nil)
 )

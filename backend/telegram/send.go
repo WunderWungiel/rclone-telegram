@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -59,12 +60,18 @@ func (s *store) send(ctx context.Context, m *mutation, rec record.Record, media 
 	if !found && (err == nil || ambiguous || duplicate) {
 		// Leave the pacer slot before looking up history. The same pacer
 		// can be configured to allow just one connection.
-		if ctx.Err() == nil {
-			var lookupErr error
-			msg, found, lookupErr = s.findSent(ctx, m.floor, text)
-			if lookupErr != nil {
-				err = errors.Join(err, lookupErr)
-			}
+		lookupCtx := ctx
+		if ctx.Err() != nil {
+			// Telegram may have committed the record before cancellation.
+			// Return its ID so the caller can settle it before unlocking.
+			var cancel context.CancelFunc
+			lookupCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer cancel()
+		}
+		var lookupErr error
+		msg, found, lookupErr = s.findSent(lookupCtx, m.floor, text)
+		if lookupErr != nil {
+			err = errors.Join(err, lookupErr)
 		}
 		if !found {
 			s.mu.Lock()
