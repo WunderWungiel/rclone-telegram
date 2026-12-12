@@ -237,16 +237,24 @@ func (c *liveConn) run(ctx context.Context) {
 	}
 }
 
+// newGotdClient builds the gotd client of a remote: session in the
+// remote's config, flood waiter and rate limiter. Run the client inside
+// waiter.Run.
+func newGotdClient(opt *Options, m configmap.Mapper, onWait func(context.Context, floodwait.FloodWait)) (*floodwait.Waiter, *telegram.Client) {
+	waiter, middlewares := newMiddlewares(opt, onWait)
+	client := telegram.NewClient(opt.APIID, opt.APIHash, telegram.Options{
+		NoUpdates:      true,
+		SessionStorage: mapperSession{m: m},
+		Middlewares:    middlewares,
+		FilePoolSize:   int64(max(opt.DownloadConcurrency, 1)),
+	})
+	return waiter, client
+}
+
 // runClient runs one gotd client inside the flood waiter, until ctx is
 // done or the client fails.
 func (c *liveConn) runClient(ctx context.Context, ready func(*telegram.Client)) error {
-	waiter, middlewares := newMiddlewares(c.opt, c.logFlood)
-	client := telegram.NewClient(c.opt.APIID, c.opt.APIHash, telegram.Options{
-		NoUpdates:      true,
-		SessionStorage: mapperSession{m: c.m},
-		Middlewares:    middlewares,
-		FilePoolSize:   int64(max(c.opt.DownloadConcurrency, 1)),
-	})
+	waiter, client := newGotdClient(c.opt, c.m, c.logFlood)
 	return waiter.Run(ctx, func(ctx context.Context) error {
 		return client.Run(ctx, func(ctx context.Context) error {
 			status, err := client.Auth().Status(ctx)

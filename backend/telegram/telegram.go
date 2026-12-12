@@ -29,6 +29,7 @@ func init() {
 		Name:        "telegram",
 		Description: "Telegram (files stored in a private channel)",
 		NewFs:       NewFs,
+		Config:      configWizard,
 		Overview: &overview.BackendConfig{
 			Backend:          "telegram",
 			Name:             "Telegram",
