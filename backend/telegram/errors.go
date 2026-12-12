@@ -69,6 +69,8 @@ func classify(err error) errClass {
 			return classChannel
 		case rpcErr.IsOneOf(fileRefTypes...):
 			return classFileRef
+		case rpcErr.IsOneOf("RANDOM_ID_DUPLICATE"):
+			return classOther
 		case rpcErr.IsOneOf(transientTypes...), rpcErr.Code >= 500, rpcErr.Code == -503:
 			return classTransient
 		}

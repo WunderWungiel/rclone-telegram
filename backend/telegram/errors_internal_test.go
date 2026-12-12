@@ -31,6 +31,7 @@ func TestClassify(t *testing.T) {
 		{"premium flood wait", tgErr(420, "FLOOD_PREMIUM_WAIT", 5), classFlood},
 		{"slowmode", tgErr(420, "SLOWMODE_WAIT", 10), classFlood},
 		{"rpc call fail", tgErr(500, "RPC_CALL_FAIL", 0), classTransient},
+		{"duplicate random ID", tgErr(500, "RANDOM_ID_DUPLICATE", 0), classOther},
 		{"code 500", tgErr(500, "INTERNAL", 0), classTransient},
 		{"-503 timeout", tgErr(-503, "Timeout", 0), classTransient},
 		{"unexpected EOF", io.ErrUnexpectedEOF, classTransient},
