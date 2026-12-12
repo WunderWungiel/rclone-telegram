@@ -1,0 +1,18 @@
+# test_all config for this out-of-tree build.
+#
+# Run from the repository root:
+#
+#	go run github.com/rclone/rclone/fstest/test_all -backends telegram
+#
+# Only the backend suite can run here: rclone's fs/sync, fs/operations
+# and vfs suites live in rclone's own source tree and don't register the
+# telegram backend.
+tests:
+ - path: backend
+   addbackend: true
+   nobinary:   true
+   short:      true
+backends:
+ - backend:  "telegram"
+   remote:   "TestTelegram:"
+   fastlist: false

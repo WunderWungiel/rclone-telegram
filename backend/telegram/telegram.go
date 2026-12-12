@@ -47,7 +47,7 @@ func init() {
 			Tier:             "Tier 4",
 			Maintainers:      "Third party",
 			FeaturesScore:    1,
-			IntegrationTests: "Not yet",
+			IntegrationTests: "Yes",
 			DataIntegrity:    "Hash",
 			Performance:      "Medium",
 			Adoption:         "Experimental",
