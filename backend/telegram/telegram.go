@@ -95,7 +95,7 @@ func init() {
 			Advanced: true,
 		}, {
 			Name:     "upload_concurrency",
-			Help:     "Number of parts uploaded in parallel per file.",
+			Help:     "Number of upload pieces sent in parallel.",
 			Default:  defaultConcurrency,
 			Advanced: true,
 		}, {
@@ -312,22 +312,21 @@ func (f *Fs) put(ctx context.Context, in io.Reader, src fs.ObjectInfo, size int6
 	existing, err := f.NewObject(ctx, remote)
 	switch {
 	case err == nil:
-		return existing, existing.Update(ctx, in, src)
+		if err := existing.Update(ctx, in, src); err != nil {
+			return nil, err
+		}
+		return existing, nil
 	case !errors.Is(err, fs.ErrorObjectNotFound):
 		return nil, err
 	}
-	entry, err := f.upload(ctx, remote, in, size, src.ModTime(ctx))
+	entry, effect, err := f.uploadWith(ctx, remote, in, size, src.ModTime(ctx))
 	if err != nil {
 		return nil, err
 	}
+	if err := f.s.removeEntitiesBestEffort(ctx, effect.Displaced...); err != nil {
+		return nil, err
+	}
 	return f.object(remote, entry), nil
-}
-
-// upload resolves remote's parent, creating missing directories, and stores
-// the file under it.
-func (f *Fs) upload(ctx context.Context, remote string, in io.Reader, size int64, modTime time.Time) (index.Entry, error) {
-	entry, _, err := f.uploadWith(ctx, remote, in, size, modTime)
-	return entry, err
 }
 
 func (f *Fs) uploadWith(ctx context.Context, remote string, in io.Reader, size int64, modTime time.Time) (index.Entry, index.Effect, error) {
@@ -373,6 +372,9 @@ func (f *Fs) Mkdir(ctx context.Context, dir string) error {
 		rec := record.Record{
 			K: record.KindDir, ID: record.NewID(), Parent: parent, Name: name,
 			ModTime: time.Now().UnixNano(), Nonce: record.NewNonce(),
+		}
+		if err := f.s.checkMessage(rec); err != nil {
+			return err
 		}
 		msg, err := f.s.send(ctx, m, rec, nil)
 		if err != nil {

@@ -446,3 +446,24 @@ func TestApplyErrorsAreNotBadRecordOnCancel(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, errors.Is(err, ErrBadRecord))
 }
+
+func TestQueueDeletePreventsApply(t *testing.T) {
+	ix := openTest(t)
+	ctx := context.Background()
+	file := singleFile(10, record.NewID(), record.RootID, "x")
+	require.NoError(t, ix.QueueDelete(ctx, file.ID))
+
+	effect, err := ix.Apply(ctx, file)
+	require.NoError(t, err)
+	assert.Empty(t, effect)
+	_, err = ix.Lookup(ctx, "x")
+	assert.ErrorIs(t, err, ErrNotFound)
+
+	pending, err := ix.PendingDeletes(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []int{10}, pending)
+	require.NoError(t, ix.AckDeleted(ctx, pending))
+	pending, err = ix.PendingDeletes(ctx, 10)
+	require.NoError(t, err)
+	assert.Empty(t, pending)
+}

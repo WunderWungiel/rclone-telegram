@@ -116,6 +116,7 @@ func newFakeTG(t testing.TB) *fakeTG {
 			MaxParts:        defaultMaxParts,
 			MaxPartsPremium: defaultMaxPartsPremium,
 			CaptionMax:      defaultCaptionMax,
+			MessageMax:      defaultMessageMax,
 		},
 		info:          ChannelInfo{Creator: true},
 		msgs:          map[int]*fakeMsg{},

@@ -77,10 +77,7 @@ func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ 
 		return err
 	}
 	o.id, o.size, o.modTime, o.md5, o.sha1 = entry.ID, entry.Size, entry.ModTime, entry.MD5, entry.SHA1
-	if len(effect.Displaced) > 0 {
-		return o.fs.s.removeEntities(ctx, effect.Displaced...)
-	}
-	return nil
+	return o.fs.s.removeEntitiesBestEffort(ctx, effect.Displaced...)
 }
 
 // Remove implements fs.Object. File removal is added by Task 10.

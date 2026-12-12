@@ -412,6 +412,17 @@ func queryInts(ctx context.Context, q querier, query string, args ...any) ([]int
 	return out, rows.Err()
 }
 
+// QueueDelete marks one message for deletion without needing an entity, so
+// that Apply skips it and a failed upload cannot be re-indexed.
+func (ix *Index) QueueDelete(ctx context.Context, msgID int) error {
+	return ix.tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO pending_deletes(msg_id, queued_at) VALUES(?, ?)`,
+			msgID, time.Now().Unix())
+		return err
+	})
+}
+
 // PendingDeletes returns up to limit message ids queued for deletion,
 // ascending.
 func (ix *Index) PendingDeletes(ctx context.Context, limit int) ([]int, error) {

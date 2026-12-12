@@ -19,6 +19,7 @@ import (
 	"github.com/rclone/rclone/fs/object"
 	"github.com/stretchr/testify/require"
 
+	"github.com/WunderWungiel/rclone-telegram/backend/telegram/index"
 	"github.com/WunderWungiel/rclone-telegram/backend/telegram/record"
 )
 
@@ -286,6 +287,10 @@ func TestUploadCancelNoCompletion(t *testing.T) {
 	for _, rec := range fakeRecords(t, fake, record.KindPart) {
 		require.False(t, rec.IsLast(), "the completion record must not be sent")
 	}
+	require.Len(t, fake.messages(), 1, "the canceled upload is cleaned up")
+	pending, err := f.s.idx.PendingDeletes(t.Context(), 100)
+	require.NoError(t, err)
+	require.Empty(t, pending)
 	require.Eventually(t, func() bool {
 		return runtime.NumGoroutine() <= baseline+1
 	}, time.Second, 10*time.Millisecond)
@@ -477,4 +482,139 @@ func TestPutCreatesFsRoot(t *testing.T) {
 	entries, err := f.List(ctx, "")
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
+}
+
+// badDocSize answers sendMedia normally, then lies about the document size.
+type badDocSize struct{ *fakeTG }
+
+func (b *badDocSize) SendMedia(ctx context.Context, req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
+	updates, err := b.fakeTG.SendMedia(ctx, req)
+	if err != nil {
+		return updates, err
+	}
+	for _, update := range updates.(*tg.Updates).Updates {
+		msg, ok := update.(*tg.UpdateNewChannelMessage)
+		if !ok {
+			continue
+		}
+		m, ok := msg.Message.(*tg.Message)
+		if !ok {
+			continue
+		}
+		media, ok := m.Media.(*tg.MessageMediaDocument)
+		if !ok {
+			continue
+		}
+		if doc, ok := media.Document.(*tg.Document); ok {
+			doc.Size++
+		}
+	}
+	return updates, nil
+}
+
+func TestFailedUploadDoesNotResurrect(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failed  bool
+		badSize bool
+	}{
+		{name: "verify-mismatch", failed: true},
+		{name: "document-size", badSize: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, ci := fs.AddConfig(t.Context())
+			ci.LowLevelRetries = 1
+			opt := storeOptions(t)
+			opt.ChunkSize = 1 << 20
+			fake := newFakeTG(t)
+			postStoreGenesis(t, fake)
+			var api tgAPI = fake
+			if tc.failed {
+				fake.corruptFileHashes = true
+				opt.VerifyUploads = true
+				fake.failNext[mDeleteMessages] = []error{errFakeTransport}
+			}
+			if tc.badSize {
+				api = &badDocSize{fakeTG: fake}
+			}
+			s := testStore(t, ctx, &opt, api)
+			f, err := newFsWith(ctx, "test", "", &opt, s)
+			require.NoError(t, err)
+
+			data := uploadTestData(1000)
+			_, err = f.Put(ctx, bytes.NewReader(data), uploadSrc("file", int64(len(data)), time.Now()))
+			require.Error(t, err)
+			s.mu.Lock()
+			unapplied := len(s.unapplied)
+			checkpoint, maxApplied := s.checkpointLocked(), s.maxApplied
+			s.mu.Unlock()
+			require.Empty(t, unapplied)
+			require.Equal(t, maxApplied, checkpoint)
+			require.NoError(t, s.close())
+
+			reopened := testStore(t, ctx, &opt, api)
+			require.NoError(t, reopened.open(ctx))
+			_, err = reopened.idx.Lookup(ctx, "file")
+			require.ErrorIs(t, err, index.ErrNotFound)
+		})
+	}
+}
+
+func TestUpdateDeleteFailureStillSucceeds(t *testing.T) {
+	ctx, ci := fs.AddConfig(t.Context())
+	ci.LowLevelRetries = 1
+	opt := storeOptions(t)
+	opt.ChunkSize = 1 << 20
+	fake := newFakeTG(t)
+	postStoreGenesis(t, fake)
+	s := testStore(t, ctx, &opt, fake)
+	f, err := newFsWith(ctx, "test", "", &opt, s)
+	require.NoError(t, err)
+
+	oldData := uploadTestData(1<<20 + 100)
+	obj, err := f.Put(ctx, bytes.NewReader(oldData), uploadSrc("file", int64(len(oldData)), time.Now()))
+	require.NoError(t, err)
+	oldParts, err := f.s.idx.Parts(ctx, obj.(*Object).ID())
+	require.NoError(t, err)
+	require.NotEmpty(t, oldParts)
+
+	fake.failNext[mDeleteMessages] = []error{errFakeTransport}
+	newData := uploadTestData(1<<20 + 200)
+	require.NoError(t, obj.Update(ctx, bytes.NewReader(newData), uploadSrc("file", int64(len(newData)), time.Now())))
+	require.Equal(t, newData, objectBytes(t, ctx, fake, f, "file"))
+	pending, err := f.s.idx.PendingDeletes(ctx, 100)
+	require.NoError(t, err)
+	require.NotEmpty(t, pending, "the old parts must stay queued after a failed delete")
+}
+
+func TestTextRecordNameTooLong(t *testing.T) {
+	ctx := t.Context()
+	fake := newFakeTG(t)
+	postStoreGenesis(t, fake)
+	f := testUploadFs(t, fake, 0)
+	name := strings.Repeat("a", 4000)
+	before := fake.callCount(mSendMessage)
+
+	_, err := f.Put(ctx, bytes.NewReader(nil), uploadSrc(name, 0, time.Now()))
+	require.ErrorIs(t, err, fs.ErrorFileNameTooLong)
+	require.ErrorIs(t, f.Mkdir(ctx, name), fs.ErrorFileNameTooLong)
+	require.Equal(t, before, fake.callCount(mSendMessage), "no message is sent")
+}
+
+func TestPutStreamLargeParts(t *testing.T) {
+	ctx := t.Context()
+	fake := newFakeTG(t)
+	postStoreGenesis(t, fake)
+	opt := storeOptions(t)
+	opt.ChunkSize = 20 << 20
+	f := testFs(t, &opt, fake, "")
+
+	data := uploadTestData(25<<20 + 3)
+	obj, err := f.PutStream(ctx, bytes.NewReader(data), uploadSrc("stream", -1, time.Now()))
+	require.NoError(t, err)
+	require.Equal(t, int64(len(data)), obj.Size())
+	require.Equal(t, data, objectBytes(t, ctx, fake, f, "stream"))
+	parts := fakeRecords(t, fake, record.KindPart)
+	require.Len(t, parts, 2)
+	require.Equal(t, 2, parts[1].Count)
 }

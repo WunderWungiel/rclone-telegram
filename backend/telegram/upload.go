@@ -101,16 +101,22 @@ func (s *store) checkCaption(r record.Record) error {
 	return nil
 }
 
-// unknownCaptionProbe is the longest last-part record an unknown-size upload
-// can produce, used to reject an over-long name before any RPC.
-func unknownCaptionProbe(fid, parentID, name string) record.Record {
-	const huge = int64(1 << 40)
-	return record.Record{
-		K: record.KindPart, ID: fid, Index: 999999999, Count: 1000000000,
-		Offset: huge, PartSize: huge, Size: 2 * huge,
-		Parent: parentID, Name: name, ModTime: time.Now().UnixNano(),
-		MD5: strings.Repeat("0", 32), SHA1: strings.Repeat("0", 40),
+// checkMessage returns fs.ErrorFileNameTooLong if a text record does not fit
+// in a message.
+func (s *store) checkMessage(r record.Record) error {
+	text, err := record.Encode(r)
+	if err != nil {
+		return err
 	}
+	limit := s.limits.MessageMax
+	if limit <= 0 {
+		limit = defaultMessageMax
+	}
+	if len(text) > limit {
+		return fmt.Errorf("%w: the record needs %d characters, the message limit is %d",
+			fs.ErrorFileNameTooLong, len(text), limit)
+	}
+	return nil
 }
 
 type uploadedPart struct {
@@ -181,23 +187,37 @@ func (s *store) uploadWith(ctx context.Context, parentID, name string, in io.Rea
 
 func (s *store) uploadEmpty(ctx context.Context, parentID, name string, modTime time.Time) (entry index.Entry, effect index.Effect, err error) {
 	fid := record.NewID()
+	rec := record.Record{
+		K: record.KindEmpty, ID: fid, Parent: parentID, Name: name,
+		ModTime: modTime.UnixNano(), MD5: emptyMD5, SHA1: emptySHA1, Nonce: record.NewNonce(),
+	}
+	if err := s.checkMessage(rec); err != nil {
+		return index.Entry{}, index.Effect{}, err
+	}
+
 	m := s.begin()
 	defer s.end(m)
 	success := false
 	defer s.cleanupUpload(ctx, fid, &success, &err)
 
-	rec := record.Record{
-		K: record.KindEmpty, ID: fid, Parent: parentID, Name: name,
-		ModTime: modTime.UnixNano(), MD5: emptyMD5, SHA1: emptySHA1, Nonce: record.NewNonce(),
-	}
 	msg, err := s.send(ctx, m, rec, nil)
 	if err != nil {
 		return index.Entry{}, index.Effect{}, err
 	}
+	applied := false
+	defer func() {
+		if applied {
+			return
+		}
+		if dErr := s.discardSent(ctx, msg.ID); dErr != nil {
+			err = errors.Join(err, fmt.Errorf("telegram: discarding the failed upload record: %w", dErr))
+		}
+	}()
 	effect, err = s.apply(ctx, msg)
 	if err != nil {
 		return index.Entry{}, index.Effect{}, err
 	}
+	applied = true
 	if effect.Bound != fid {
 		return index.Entry{}, index.Effect{}, errUploadLost
 	}
@@ -209,7 +229,9 @@ func (s *store) cleanupUpload(ctx context.Context, fid string, success *bool, er
 	if *success {
 		return
 	}
-	if rmErr := s.removeEntities(ctx, fid); rmErr != nil && ctx.Err() == nil {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if rmErr := s.removeEntities(cleanupCtx, fid); rmErr != nil {
 		*err = errors.Join(*err, fmt.Errorf("telegram: cleaning up the failed upload: %w", rmErr))
 	}
 }
@@ -275,9 +297,6 @@ func (s *store) uploadStream(ctx context.Context, parentID, name string, in io.R
 		return index.Entry{}, index.Effect{}, err
 	}
 	fid := record.NewID()
-	if err := s.checkCaption(unknownCaptionProbe(fid, parentID, name)); err != nil {
-		return index.Entry{}, index.Effect{}, err
-	}
 
 	m := s.begin()
 	defer s.end(m)
@@ -584,7 +603,7 @@ func (s *store) savePiece(ctx context.Context, fileID int64, index, total int, d
 	})
 }
 
-func (s *store) sendPart(ctx context.Context, m *mutation, fid, parentID, name string, idx int, offset, length, totalSize int64, modTime time.Time, isLast bool, count int, md5sum, sha1sum string, part uploadedPart) (index.Effect, error) {
+func (s *store) sendPart(ctx context.Context, m *mutation, fid, parentID, name string, idx int, offset, length, totalSize int64, modTime time.Time, isLast bool, count int, md5sum, sha1sum string, part uploadedPart) (effect index.Effect, err error) {
 	rec := record.Record{K: record.KindPart, ID: fid, Index: idx, Offset: offset, PartSize: length}
 	if isLast {
 		rec.Count = count
@@ -613,6 +632,15 @@ func (s *store) sendPart(ctx context.Context, m *mutation, fid, parentID, name s
 	if err != nil {
 		return index.Effect{}, err
 	}
+	applied := false
+	defer func() {
+		if applied {
+			return
+		}
+		if dErr := s.discardSent(ctx, msg.ID); dErr != nil {
+			err = errors.Join(err, fmt.Errorf("telegram: discarding the failed upload record: %w", dErr))
+		}
+	}()
 	if msg.Doc == nil {
 		return index.Effect{}, errors.New("telegram: upload: the answer has no document")
 	}
@@ -621,10 +649,15 @@ func (s *store) sendPart(ctx context.Context, m *mutation, fid, parentID, name s
 	}
 	if s.opt.VerifyUploads {
 		if err := s.verifyUpload(ctx, msg.Doc, part.hashes, length); err != nil {
-			return index.Effect{}, errors.Join(err, s.deleteSent(ctx, msg.ID))
+			return index.Effect{}, err
 		}
 	}
-	return s.apply(ctx, msg)
+	effect, err = s.apply(ctx, msg)
+	if err != nil {
+		return index.Effect{}, err
+	}
+	applied = true
+	return effect, nil
 }
 
 // verifyUpload compares the SHA-256 of every block of the uploaded part with
@@ -677,10 +710,17 @@ func (s *store) verifyUpload(ctx context.Context, doc *index.Doc, want [][]byte,
 	return nil
 }
 
-// deleteSent removes a message that was sent but never indexed, such as a
-// record whose verification failed.
-func (s *store) deleteSent(ctx context.Context, id int) error {
-	return s.pacer.Call(func() (bool, error) {
-		return shouldRetry(ctx, s.api.DeleteMessages(ctx, []int{id}))
-	})
+// discardSent durably queues a message that was sent but never indexed, then
+// tries to delete it. The tombstone keeps catch-up from resurrecting it if the
+// delete fails or the process dies first.
+func (s *store) discardSent(ctx context.Context, id int) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if err := s.idx.QueueDelete(cleanupCtx, id); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	delete(s.unapplied, id)
+	s.mu.Unlock()
+	return s.flushDeletes(cleanupCtx)
 }

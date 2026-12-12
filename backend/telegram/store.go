@@ -348,6 +348,26 @@ func (s *store) removeEntities(ctx context.Context, ids ...string) error {
 	return s.flushDeletes(ctx)
 }
 
+// removeEntitiesBestEffort removes displaced entities from the index and
+// queues their messages. A failed Telegram delete is retried later; it must
+// not turn a committed overwrite into an error.
+func (s *store) removeEntitiesBestEffort(ctx context.Context, ids ...string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	for _, id := range ids {
+		if err := s.idx.RemoveEntity(cleanupCtx, id); err != nil && !errors.Is(err, index.ErrNotFound) {
+			return err
+		}
+	}
+	if err := s.flushDeletes(cleanupCtx); err != nil {
+		fs.Errorf(s.name, "telegram: queued deletions are not flushed yet: %v", err)
+	}
+	return nil
+}
+
 func (s *store) flushDeletes(ctx context.Context) error {
 	s.deleteMu.Lock()
 	defer s.deleteMu.Unlock()

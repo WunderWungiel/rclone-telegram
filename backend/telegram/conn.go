@@ -498,6 +498,7 @@ func (a *liveAPI) AppConfig(ctx context.Context) (Limits, error) {
 		MaxParts:        defaultMaxParts,
 		MaxPartsPremium: defaultMaxPartsPremium,
 		CaptionMax:      defaultCaptionMax,
+		MessageMax:      defaultMessageMax,
 	}
 	api, err := a.raw(ctx)
 	if err != nil {
@@ -521,6 +522,8 @@ func (a *liveAPI) AppConfig(ctx context.Context) (Limits, error) {
 					limits.MaxPartsPremium = int(n.Value)
 				case "caption_length_limit_default":
 					limits.CaptionMax = int(n.Value)
+				case "message_length_max":
+					limits.MessageMax = int(n.Value)
 				}
 			}
 		}
