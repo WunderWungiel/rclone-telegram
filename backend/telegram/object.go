@@ -64,11 +64,6 @@ func (o *Object) Hash(_ context.Context, ty hash.Type) (string, error) {
 	}
 }
 
-// Open implements fs.Object. Download support is added by Task 9.
-func (o *Object) Open(context.Context, ...fs.OpenOption) (io.ReadCloser, error) {
-	return nil, fs.ErrorNotImplemented
-}
-
 // Update replaces the file's content. The new record is committed before the
 // displaced one is deleted, so readers see one complete version or the other.
 func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ ...fs.OpenOption) error {

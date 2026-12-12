@@ -175,6 +175,18 @@ func (f *fakeTG) fileRef(d *fakeDoc) []byte {
 	return fmt.Appendf(nil, "ref-%d-%d", d.id, f.fileRefGen[d.id])
 }
 
+// docLiveLocked reports whether a live message still references the document.
+// Telegram invalidates a file reference when every message holding it is gone.
+// Must hold f.mu.
+func (f *fakeTG) docLiveLocked(id int64) bool {
+	for _, m := range f.msgs {
+		if m.doc != nil && m.doc.id == id {
+			return true
+		}
+	}
+	return false
+}
+
 // render returns m as Telegram sends it. Must hold f.mu.
 func (f *fakeTG) render(m *fakeMsg) *tg.Message {
 	msg := &tg.Message{
@@ -504,7 +516,7 @@ func (f *fakeTG) GetFile(ctx context.Context, dc int, req *tg.UploadGetFileReque
 	if d == nil || d.accessHash != loc.AccessHash {
 		return nil, tgErr(400, "LOCATION_INVALID", 0)
 	}
-	if string(loc.FileReference) != string(f.fileRef(d)) {
+	if !f.docLiveLocked(d.id) || string(loc.FileReference) != string(f.fileRef(d)) {
 		return nil, tgErr(400, "FILE_REFERENCE_EXPIRED", 0)
 	}
 	if dc != fakeDC {
@@ -546,7 +558,7 @@ func (f *fakeTG) GetFileHashes(ctx context.Context, dc int, req *tg.UploadGetFil
 	if d == nil || d.accessHash != loc.AccessHash {
 		return nil, tgErr(400, "LOCATION_INVALID", 0)
 	}
-	if string(loc.FileReference) != string(f.fileRef(d)) {
+	if !f.docLiveLocked(d.id) || string(loc.FileReference) != string(f.fileRef(d)) {
 		return nil, tgErr(400, "FILE_REFERENCE_EXPIRED", 0)
 	}
 	if dc != fakeDC {
@@ -617,6 +629,17 @@ func (f *fakeTG) docBytes(id int) []byte {
 		return nil
 	}
 	return m.doc.data
+}
+
+// docRef returns the current file reference of the document of message id.
+func (f *fakeTG) docRef(id int) []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := f.msgs[id]
+	if m == nil || m.doc == nil {
+		return nil
+	}
+	return f.fileRef(m.doc)
 }
 
 // setDate changes the date of message id.
