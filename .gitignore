@@ -1,0 +1,6 @@
+testdata-raw/
+/rclone
+/rclone-telegram
+/info.json
+integration.log
+.superpowers/
