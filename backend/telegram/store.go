@@ -37,9 +37,11 @@ type store struct {
 	name   string
 	limits Limits
 	pacer  *fs.Pacer
-	dirMu  sync.Mutex //nolint:unused // Task 7 uses this lock for directory mutations.
+	dirMu  sync.Mutex
 
 	dbPath   string
+	openGate chan struct{}
+	opened   bool // Protected by openGate.
 	exit     atexit.FnHandle
 	stopOnce sync.Once
 	stopErr  error
@@ -144,7 +146,8 @@ func newStoreWith(ctx context.Context, name string, opt *Options, api tgAPI, dbP
 	}
 	s := &store{
 		idx: idx, api: api, opt: *opt, name: name, pacer: fs.NewPacer(ctx, nil),
-		dbPath: dbPath, active: make(map[*mutation]struct{}), unapplied: make(map[int]int),
+		dbPath: dbPath, openGate: make(chan struct{}, 1),
+		active: make(map[*mutation]struct{}), unapplied: make(map[int]int),
 		maxApplied: maxApplied, checkpoint: checkpoint,
 	}
 	if checkpoint < maxApplied {
@@ -362,6 +365,24 @@ func (s *store) flushDeletes(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// ensureOpen lets all filesystems share one successful startup replay.
+func (s *store) ensureOpen(ctx context.Context) error {
+	select {
+	case s.openGate <- struct{}{}:
+		defer func() { <-s.openGate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if s.opened {
+		return nil
+	}
+	if err := s.open(ctx); err != nil {
+		return err
+	}
+	s.opened = true
+	return nil
 }
 
 func (s *store) open(ctx context.Context) error {

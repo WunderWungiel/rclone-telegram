@@ -8,13 +8,23 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/rclone/rclone/backend/overview"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configmap"
+	"github.com/rclone/rclone/fs/config/configstruct"
+	"github.com/rclone/rclone/fs/hash"
+	"github.com/rclone/rclone/fs/list"
 	"github.com/rclone/rclone/lib/encoder"
+
+	"github.com/WunderWungiel/rclone-telegram/backend/telegram/index"
+	"github.com/WunderWungiel/rclone-telegram/backend/telegram/record"
 )
 
 const (
@@ -135,7 +145,231 @@ type Options struct {
 	Enc                 encoder.MultiEncoder `config:"encoding"`
 }
 
-// NewFs constructs an Fs from the path, container:path
-func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, error) {
-	return nil, errors.New("telegram: not implemented")
+// Fs is a view of a Telegram channel rooted at a particular directory.
+type Fs struct {
+	name, root string
+	opt        Options
+	s          *store
+	features   *fs.Features
 }
+
+// NewFs opens the channel index and waits for history replay before returning.
+func NewFs(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, error) {
+	opt := new(Options)
+	if err := configstruct.Set(m, opt); err != nil {
+		return nil, err
+	}
+	if opt.ChannelID == 0 {
+		return nil, errors.New("telegram: channel_id is unset, run rclone config")
+	}
+	s, err := getStore(ctx, name, opt, m)
+	if err != nil {
+		return nil, err
+	}
+	f, err := newFsWith(ctx, name, root, opt, s)
+	if f == nil {
+		return nil, err
+	}
+	return f, err
+}
+
+func newFsWith(ctx context.Context, name, root string, opt *Options, s *store) (*Fs, error) {
+	if err := s.ensureOpen(ctx); err != nil {
+		return nil, err
+	}
+	f := &Fs{name: name, root: strings.Trim(root, "/"), opt: *opt, s: s}
+	f.features = (&fs.Features{CanHaveEmptyDirectories: true}).Fill(ctx, f)
+	entry, err := f.lookup(ctx, "")
+	switch {
+	case errors.Is(err, index.ErrNotFound):
+		return f, nil // Mkdir can create a missing root.
+	case err != nil:
+		return nil, err
+	case entry.Kind != string(record.KindDir):
+		parent, _ := path.Split(f.root)
+		f.root = strings.TrimSuffix(parent, "/")
+		return f, fs.ErrorIsFile
+	default:
+		return f, nil
+	}
+}
+
+// Name returns the configured remote name.
+func (f *Fs) Name() string { return f.name }
+
+// Root returns the root path in the channel.
+func (f *Fs) Root() string { return f.root }
+
+// String describes the filesystem.
+func (f *Fs) String() string { return fmt.Sprintf("Telegram remote %s:%s", f.name, f.root) }
+
+// Features returns the optional filesystem capabilities.
+func (f *Fs) Features() *fs.Features { return f.features }
+
+// Precision returns the resolution of stored modification times.
+func (f *Fs) Precision() time.Duration { return time.Nanosecond }
+
+// Hashes returns the supported checksum types.
+func (f *Fs) Hashes() hash.Set { return hash.NewHashSet(hash.MD5, hash.SHA1) }
+
+func (f *Fs) indexPath(remote string) string {
+	return f.opt.Enc.FromStandardPath(path.Join(f.root, remote))
+}
+
+func (f *Fs) lookup(ctx context.Context, remote string) (index.Entry, error) {
+	return f.s.idx.Lookup(ctx, f.indexPath(remote))
+}
+
+func (f *Fs) lookupDir(ctx context.Context, dir string) (index.Entry, error) {
+	entry, err := f.lookup(ctx, dir)
+	if errors.Is(err, index.ErrNotFound) || (err == nil && entry.Kind != string(record.KindDir)) {
+		return index.Entry{}, fs.ErrorDirNotFound
+	}
+	return entry, err
+}
+
+func (f *Fs) dirEntry(remote string, entry index.Entry) fs.DirEntry {
+	if entry.Kind == string(record.KindDir) {
+		var modTime time.Time
+		if entry.ModTime != 0 {
+			modTime = time.Unix(0, entry.ModTime)
+		}
+		return fs.NewDir(remote, modTime).SetID(entry.ID).SetParentID(entry.Parent)
+	}
+	return f.object(remote, entry)
+}
+
+// List returns the immediate entries of dir.
+func (f *Fs) List(ctx context.Context, dir string) (fs.DirEntries, error) {
+	entry, err := f.lookupDir(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	children, err := f.s.idx.Children(ctx, entry.ID)
+	if err != nil {
+		return nil, err
+	}
+	entries := make(fs.DirEntries, 0, len(children))
+	for _, child := range children {
+		remote := path.Join(dir, f.opt.Enc.ToStandardName(child.Name))
+		entries = append(entries, f.dirEntry(remote, child))
+	}
+	return entries, nil
+}
+
+// ListR visits all entries below dir in batches.
+func (f *Fs) ListR(ctx context.Context, dir string, callback fs.ListRCallback) error {
+	entry, err := f.lookupDir(ctx, dir)
+	if err != nil {
+		return err
+	}
+	entries := list.NewHelper(callback)
+	err = f.s.idx.Walk(ctx, entry.ID, func(rel string, entry index.Entry) error {
+		remote := path.Join(dir, f.opt.Enc.ToStandardPath(rel))
+		return entries.Add(f.dirEntry(remote, entry))
+	})
+	if err != nil {
+		return err
+	}
+	return entries.Flush()
+}
+
+// NewObject finds a complete file at remote.
+func (f *Fs) NewObject(ctx context.Context, remote string) (fs.Object, error) {
+	entry, err := f.lookup(ctx, remote)
+	switch {
+	case errors.Is(err, index.ErrNotFound):
+		return nil, fs.ErrorObjectNotFound
+	case err != nil:
+		return nil, err
+	case entry.Kind == string(record.KindDir):
+		return nil, fs.ErrorIsDir
+	default:
+		return f.object(remote, entry), nil
+	}
+}
+
+// Put implements fs.Fs. Upload support is added by Task 8.
+func (f *Fs) Put(context.Context, io.Reader, fs.ObjectInfo, ...fs.OpenOption) (fs.Object, error) {
+	return nil, fs.ErrorNotImplemented
+}
+
+// Mkdir creates each missing directory from the channel root to dir.
+func (f *Fs) Mkdir(ctx context.Context, dir string) error {
+	encoded := f.indexPath(dir)
+	if encoded == "" {
+		return nil
+	}
+	f.s.dirMu.Lock()
+	defer f.s.dirMu.Unlock()
+
+	m := f.s.begin()
+	defer f.s.end(m)
+	parent := record.RootID
+	for name := range strings.SplitSeq(encoded, "/") {
+		entry, err := f.s.idx.Child(ctx, parent, name)
+		if err == nil {
+			if entry.Kind != string(record.KindDir) {
+				return fs.ErrorIsFile
+			}
+			parent = entry.ID
+			continue
+		}
+		if !errors.Is(err, index.ErrNotFound) {
+			return err
+		}
+		rec := record.Record{
+			K: record.KindDir, ID: record.NewID(), Parent: parent, Name: name,
+			ModTime: time.Now().UnixNano(), Nonce: record.NewNonce(),
+		}
+		msg, err := f.s.send(ctx, m, rec, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := f.s.apply(ctx, msg); err != nil {
+			return err
+		}
+		parent = rec.ID
+	}
+	return nil
+}
+
+// Rmdir removes an empty directory and its Telegram records.
+func (f *Fs) Rmdir(ctx context.Context, dir string) error {
+	f.s.dirMu.Lock()
+	defer f.s.dirMu.Unlock()
+
+	entry, err := f.lookupDir(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if entry.ID == record.RootID {
+		return errors.New("telegram: cannot remove the channel root")
+	}
+	err = f.s.removeEntities(ctx, entry.ID)
+	if errors.Is(err, index.ErrNotEmpty) {
+		return fs.ErrorDirectoryNotEmpty
+	}
+	return err
+}
+
+// About reports the bytes and object count recorded in the index.
+func (f *Fs) About(ctx context.Context) (*fs.Usage, error) {
+	used, objects, err := f.s.idx.Usage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &fs.Usage{Used: fs.NewUsageValue(used), Objects: fs.NewUsageValue(objects)}, nil
+}
+
+// Shutdown flushes the checkpoint for this shared store.
+func (f *Fs) Shutdown(ctx context.Context) error {
+	return f.s.saveCheckpoint(ctx, true)
+}
+
+var (
+	_ fs.Fs         = (*Fs)(nil)
+	_ fs.ListRer    = (*Fs)(nil)
+	_ fs.Abouter    = (*Fs)(nil)
+	_ fs.Shutdowner = (*Fs)(nil)
+)
