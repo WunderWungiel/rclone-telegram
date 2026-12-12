@@ -56,6 +56,11 @@ type store struct {
 	maxApplied     int
 	checkpoint     int
 	lastCheckpoint time.Time
+
+	backupMu      sync.Mutex // Serializes backup scheduling and the .bak rotation.
+	backupWG      sync.WaitGroup
+	backupRunning bool
+	lastBackup    time.Time
 }
 
 var (
@@ -148,7 +153,7 @@ func newStoreWith(ctx context.Context, name string, opt *Options, api tgAPI, dbP
 		idx: idx, api: api, opt: *opt, name: name, pacer: fs.NewPacer(ctx, nil),
 		dbPath: dbPath, openGate: make(chan struct{}, 1),
 		active: make(map[*mutation]struct{}), unapplied: make(map[int]int),
-		maxApplied: maxApplied, checkpoint: checkpoint,
+		maxApplied: maxApplied, checkpoint: checkpoint, lastBackup: time.Now(),
 	}
 	if checkpoint < maxApplied {
 		s.replayFloor = &checkpoint
@@ -177,6 +182,10 @@ func (s *store) close() error {
 func (s *store) shutdown() error {
 	s.stopOnce.Do(func() {
 		err := s.saveCheckpoint(context.Background(), true)
+		s.backupWG.Wait()
+		if backupErr := s.backupIndex(context.Background(), s.idx); backupErr != nil {
+			fs.Errorf(s.name, "telegram: backing up index: %v", backupErr)
+		}
 		s.stopErr = errors.Join(err, s.idx.Close(), closeStoreAPI(s.api))
 	})
 	return s.stopErr
@@ -199,6 +208,7 @@ func (s *store) end(m *mutation) {
 	if err := s.saveCheckpoint(context.Background(), false); err != nil {
 		fs.Errorf(s.name, "telegram: saving checkpoint: %v", err)
 	}
+	s.maybeBackup(context.Background())
 }
 
 func (s *store) checkpointValue() int {
@@ -385,6 +395,53 @@ func (s *store) flushDeletes(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// maybeBackup starts a background copy of the index to <db>.bak when the
+// configured interval has passed since the last one. Only one backup runs at
+// a time; a zero interval backs up after every write.
+func (s *store) maybeBackup(ctx context.Context) {
+	interval := time.Duration(s.opt.DBBackupInterval)
+	s.backupMu.Lock()
+	if s.backupRunning || (interval > 0 && time.Since(s.lastBackup) < interval) {
+		s.backupMu.Unlock()
+		return
+	}
+	s.backupRunning = true
+	s.lastBackup = time.Now()
+	ix := s.idx
+	s.backupWG.Add(1)
+	s.backupMu.Unlock()
+
+	go func() {
+		defer s.backupWG.Done()
+		defer func() {
+			s.backupMu.Lock()
+			s.backupRunning = false
+			s.backupMu.Unlock()
+		}()
+		if err := s.backupIndex(context.WithoutCancel(ctx), ix); err != nil {
+			fs.Errorf(s.name, "telegram: backing up index: %v", err)
+		}
+	}()
+}
+
+// waitBackups waits for the running background backup, if any.
+func (s *store) waitBackups() {
+	s.backupWG.Wait()
+}
+
+// backupIndex rotates <db>.bak to <db>.bak.1 and writes a fresh backup to
+// <db>.bak.
+func (s *store) backupIndex(ctx context.Context, ix *index.Index) error {
+	dst := s.dbPath + ".bak"
+	if err := os.Remove(dst + ".1"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(dst, dst+".1"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return ix.Backup(ctx, dst)
 }
 
 // ensureOpen lets all filesystems share one successful startup replay.

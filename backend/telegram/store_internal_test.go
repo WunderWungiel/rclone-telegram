@@ -18,9 +18,10 @@ import (
 
 func storeOptions(t *testing.T) Options {
 	return Options{
-		ChannelID: fakeChannelID,
-		DBPath:    filepath.Join(t.TempDir(), "telegram.db"),
-		OrphanAge: fs.Duration(24 * time.Hour),
+		ChannelID:        fakeChannelID,
+		DBPath:           filepath.Join(t.TempDir(), "telegram.db"),
+		OrphanAge:        fs.Duration(24 * time.Hour),
+		DBBackupInterval: fs.Duration(time.Hour),
 	}
 }
 

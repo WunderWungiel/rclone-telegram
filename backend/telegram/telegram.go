@@ -58,6 +58,27 @@ func init() {
 			Hashes:           []string{"md5", "sha1"},
 			Precision:        1,
 		},
+		CommandHelp: []fs.CommandHelp{{
+			Name:  "rebuild",
+			Short: "Rebuild the local index from the channel",
+			Long: `Moves the index database aside as <db>.pre-rebuild-<unix>, then
+re-reads the whole channel into a fresh database and reports the counts.`,
+		}, {
+			Name:  "fsck",
+			Short: "Check and repair the local index",
+			Long: `Checks the SQLite database, lists unbound entities, incomplete files
+and pending deletions, and with -o verify confirms that every indexed
+message still exists. With -o fix it removes unbound and incomplete
+entities and the entities whose messages are missing.`,
+			Opts: map[string]string{
+				"verify": "check that every indexed message still exists in the channel",
+				"fix":    "remove unbound and incomplete entities and the entries whose messages are missing",
+			},
+		}, {
+			Name:  "backup-db",
+			Short: "Back up the index database",
+			Long:  `Writes a consistent copy of the index database to the given path.`,
+		}},
 		Options: []fs.Option{{
 			Name:    "api_id",
 			Help:    "Telegram API id.\n\nGet one at https://my.telegram.org/apps.",
@@ -123,7 +144,7 @@ This costs one upload.getFileHashes call per MiB uploaded.`,
 			Advanced: true,
 		}, {
 			Name:     "db_backup_interval",
-			Help:     "How often to back up the index database to the channel.",
+			Help:     "How often to back up the index database to `<db>.bak` next to it.",
 			Default:  fs.Duration(time.Hour),
 			Advanced: true,
 		}, {
