@@ -273,11 +273,16 @@ func (c *liveConn) runClient(ctx context.Context, ready func(*telegram.Client)) 
 
 // logFlood logs a flood wait: at NOTICE level when it is long.
 func (c *liveConn) logFlood(ctx context.Context, wait floodwait.FloodWait) {
+	logFloodWait(c.name, wait)
+}
+
+// logFloodWait logs a flood wait of remote name.
+func logFloodWait(name string, wait floodwait.FloodWait) {
 	if wait.Duration >= floodNoticeWait {
-		fs.Logf(c.name, "telegram: flood wait of %v on %s", wait.Duration, wait.Name)
+		fs.Logf(name, "telegram: flood wait of %v on %s", wait.Duration, wait.Name)
 		return
 	}
-	fs.Debugf(c.name, "telegram: flood wait of %v on %s", wait.Duration, wait.Name)
+	fs.Debugf(name, "telegram: flood wait of %v on %s", wait.Duration, wait.Name)
 }
 
 // Close stops the client and waits for it.

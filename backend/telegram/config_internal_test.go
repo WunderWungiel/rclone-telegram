@@ -8,6 +8,7 @@ import (
 	"github.com/gotd/td/tgerr"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configmap"
+	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,6 +29,7 @@ type fakeAuth struct {
 	lastCode, lastPassword              string
 	hashes                              []string
 
+	sendErr      error
 	signInErrs   []error // consumed one per SignIn call
 	passwordErrs []error
 	createErr    error
@@ -44,6 +46,9 @@ func (f *fakeAuth) SendCode(ctx context.Context, phone string) (string, error) {
 	f.sendCodes++
 	h := "hash" + string(rune('0'+f.sendCodes))
 	f.hashes = append(f.hashes, h)
+	if f.sendErr != nil {
+		return "", f.sendErr
+	}
 	return h, nil
 }
 
@@ -118,9 +123,16 @@ type wizardRun struct {
 func runWizard(t *testing.T, m configmap.Simple, api *fakeAuth, answers map[string][]string) *wizardRun {
 	t.Helper()
 	run := &wizardRun{m: m, api: api}
-	api.m = m
+	closeWizard("TestRemote") // a test that stopped midway leaves its client
+	t.Cleanup(func() { closeWizard("TestRemote") })
+	plain := len(answers["plain"]) > 0
 	old := newAuthAPI
 	newAuthAPI = func(ctx context.Context, opt *Options, mm configmap.Mapper) (authAPI, func(), error) {
+		// The wizard's client keeps its session in mm, not in the remote.
+		api.m = mm
+		if v, _ := mm.Get("session"); v == "" {
+			mm.Set("session", "c2Vzc2lvbg==") // gotd stores the key on connect
+		}
 		return api, func() { run.closes++ }, nil
 	}
 	t.Cleanup(func() { newAuthAPI = old })
@@ -145,6 +157,9 @@ func runWizard(t *testing.T, m configmap.Simple, api *fakeAuth, answers map[stri
 				return run // the script has no answer: stop here
 			}
 			ans := q[0]
+			if out.Option.IsPassword && !plain {
+				ans = obscure.MustObscure(ans) // as rclone's interactive config does
+			}
 			answers[out.Option.Name] = q[1:]
 			in = fs.ConfigIn{State: out.State, Result: ans}
 		} else {
@@ -357,4 +372,83 @@ func TestWizardTTLAlreadyMax(t *testing.T) {
 
 func TestErrPasswordNeededIsDistinct(t *testing.T) {
 	assert.False(t, errors.Is(errPasswordNeeded, ErrAuth))
+}
+
+func TestWizardPlainPasswordWorks(t *testing.T) {
+	m := baseMap()
+	api := newFakeAuth(m)
+	api.signInErrs = []error{errPasswordNeeded}
+	run := runWizard(t, m, api, map[string][]string{
+		"code":     {testCode},
+		"password": {testPassword},
+		"channel":  {"true"},
+		"plain":    {"1"},
+	})
+	require.NoError(t, run.err)
+	assert.Equal(t, testPassword, api.lastPassword)
+}
+
+func TestWizardEmptyPasswordNotSent(t *testing.T) {
+	m := baseMap()
+	api := newFakeAuth(m)
+	api.signInErrs = []error{errPasswordNeeded}
+	run := runWizard(t, m, api, map[string][]string{
+		"code":     {testCode},
+		"password": {""},
+	})
+	require.NoError(t, run.err)
+	assert.Equal(t, 0, api.passwords)
+	require.Len(t, run.errors, 1)
+	assert.Contains(t, run.errors[0], "empty")
+}
+
+func TestWizardReloginNoKeepsSession(t *testing.T) {
+	m := baseMap()
+	m["session"] = "b2xk"
+	m["channel_id"] = "4242"
+	api := newFakeAuth(m)
+	run := runWizard(t, m, api, map[string][]string{"relogin": {"false"}})
+	require.NoError(t, run.err)
+	assert.Equal(t, "b2xk", m["session"])
+	assert.Equal(t, 0, api.sendCodes)
+	assert.Equal(t, 1, run.closes)
+}
+
+func TestWizardReloginAbortKeepsSession(t *testing.T) {
+	m := baseMap()
+	m["session"] = "b2xk"
+	api := newFakeAuth(m)
+	api.sendErr = errors.New("boom")
+	run := runWizard(t, m, api, map[string][]string{"relogin": {"true"}})
+	require.Error(t, run.err)
+	assert.Equal(t, "b2xk", m["session"])
+
+	// Abort at the code prompt: the wizard just stops asking.
+	m = baseMap()
+	m["session"] = "b2xk"
+	api = newFakeAuth(m)
+	runWizard(t, m, api, map[string][]string{"relogin": {"true"}})
+	assert.Equal(t, "b2xk", m["session"])
+}
+
+func TestWizardReloginStoresNewSession(t *testing.T) {
+	m := baseMap()
+	m["session"] = "b2xk"
+	m["channel_id"] = "4242"
+	api := newFakeAuth(m)
+	run := runWizard(t, m, api, map[string][]string{
+		"relogin": {"true"},
+		"code":    {testCode},
+	})
+	require.NoError(t, run.err)
+	assert.Equal(t, "c2Vzc2lvbg==", m["session"])
+}
+
+func TestWizardFloodTellsToWait(t *testing.T) {
+	m := baseMap()
+	api := newFakeAuth(m)
+	api.sendErr = tgerr.New(420, "FLOOD_WAIT_900")
+	run := runWizard(t, m, api, nil)
+	require.Error(t, run.err)
+	assert.Contains(t, run.err.Error(), "wait")
 }

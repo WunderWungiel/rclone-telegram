@@ -21,11 +21,16 @@ import (
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/config/configstruct"
+	"github.com/rclone/rclone/fs/config/obscure"
 )
 
 // maxTTLDays is the longest account self-destruct period Telegram
 // accepts. Placeholder until the probe records it as D14.
 const maxTTLDays = 365
+
+// wizardFloodMax is the longest flood wait the wizard sits out; longer
+// ones return an error asking the user to retry later.
+const wizardFloodMax = 2 * time.Minute
 
 // genesisScanIDs is how many of the oldest message ids HasGenesis reads.
 const genesisScanIDs = 20
@@ -70,21 +75,43 @@ var wizardConns = struct {
 type wizardConn struct {
 	api   authAPI
 	close func()
+	// scratch is the session storage of the wizard's client. The remote's
+	// own session is replaced only by commitSession, after a login.
+	scratch configmap.Simple
 }
 
 // wizardAPI returns the authAPI of remote name, opening it if needed.
-func wizardAPI(ctx context.Context, name string, opt *Options, m configmap.Mapper) (authAPI, error) {
+// The client works on a scratch copy of the session: empty for a fresh
+// login, else a copy of the current one.
+func wizardAPI(ctx context.Context, name string, opt *Options, m configmap.Mapper, fresh bool) (authAPI, error) {
 	wizardConns.Lock()
 	defer wizardConns.Unlock()
 	if c, ok := wizardConns.m[name]; ok {
 		return c.api, nil
 	}
-	api, closeAPI, err := newAuthAPI(ctx, opt, m)
+	scratch := configmap.Simple{}
+	if v, ok := m.Get("session"); ok && v != "" && !fresh {
+		scratch["session"] = v
+	}
+	api, closeAPI, err := newAuthAPI(ctx, opt, scratch)
 	if err != nil {
 		return nil, err
 	}
-	wizardConns.m[name] = &wizardConn{api: api, close: closeAPI}
+	wizardConns.m[name] = &wizardConn{api: api, close: closeAPI, scratch: scratch}
 	return api, nil
+}
+
+// commitSession stores the session of the wizard's client in the remote.
+// It is called only after a successful login.
+func commitSession(name string, m configmap.Mapper) error {
+	wizardConns.Lock()
+	defer wizardConns.Unlock()
+	c := wizardConns.m[name]
+	if c == nil || c.scratch["session"] == "" {
+		return errors.New("telegram: no session after login")
+	}
+	m.Set("session", c.scratch["session"])
+	return nil
 }
 
 // closeWizard closes the connection of remote name, if any.
@@ -124,25 +151,29 @@ func wizardStep(ctx context.Context, name string, m configmap.Mapper, in fs.Conf
 	if err := configstruct.Set(m, opt); err != nil {
 		return nil, err
 	}
-	if opt.FloodWaitMax == 0 {
-		opt.FloodWaitMax = fs.Duration(10 * time.Minute)
-	}
+	opt.FloodWaitMax = fs.Duration(wizardFloodMax)
 	state, arg, _ := strings.Cut(in.State, ",")
 
-	if state == "" {
+	if state == "" || state == "relogin" {
 		if opt.APIID == 0 || opt.APIHash == "" || opt.Phone == "" {
 			return nil, errors.New("telegram: api_id, api_hash and phone must be set")
 		}
-		// Log in from scratch: an old session may be dead.
-		m.Set("session", "")
+		if state == "" {
+			if v, _ := m.Get("session"); v != "" {
+				return fs.ConfigConfirm("relogin", false, "relogin",
+					"This remote is already logged in.\n\nLog in again? (the current session is kept until the new login succeeds)")
+			}
+		} else if in.Result != "true" {
+			return afterLogin(opt)
+		}
 		closeWizard(name)
-		api, err := wizardAPI(ctx, name, opt, m)
+		api, err := wizardAPI(ctx, name, opt, m, true)
 		if err != nil {
 			return nil, err
 		}
 		return sendCode(ctx, api, opt.Phone, "")
 	}
-	api, err := wizardAPI(ctx, name, opt, m)
+	api, err := wizardAPI(ctx, name, opt, m, false)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +184,7 @@ func wizardStep(ctx context.Context, name string, m configmap.Mapper, in fs.Conf
 		err := api.SignIn(ctx, opt.Phone, hash, in.Result)
 		switch {
 		case err == nil:
-			return afterLogin(opt)
+			return loggedIn(name, m, opt)
 		case errors.Is(err, errPasswordNeeded):
 			return fs.ConfigPassword("password", "password", "Two-step verification password (not stored).")
 		case tgerr.Is(err, "PHONE_CODE_INVALID"):
@@ -163,19 +194,29 @@ func wizardStep(ctx context.Context, name string, m configmap.Mapper, in fs.Conf
 		case tgerr.Is(err, "PHONE_CODE_EXPIRED"):
 			return nil, errors.New("telegram: the login code expired again, run the config again")
 		}
-		return nil, fmt.Errorf("telegram: sign in: %w", err)
+		return nil, wizardErr("sign in", err)
 
 	case "password":
-		err := api.CheckPassword(ctx, in.Result)
+		// rclone's interactive config obscures password answers.
+		pw, rerr := obscure.Reveal(in.Result)
+		if rerr != nil {
+			pw = in.Result // plain text, from rc or a script
+		}
+		if pw == "" {
+			out, _ := fs.ConfigPassword("password", "password", "Two-step verification password (not stored).")
+			out.Error = "the password can't be empty"
+			return out, nil
+		}
+		err := api.CheckPassword(ctx, pw)
 		switch {
 		case err == nil:
-			return afterLogin(opt)
+			return loggedIn(name, m, opt)
 		case errors.Is(err, auth.ErrPasswordInvalid), tgerr.Is(err, "PASSWORD_HASH_INVALID"):
 			out, _ := fs.ConfigPassword("password", "password", "Two-step verification password (not stored).")
 			out.Error = "wrong password, try again"
 			return out, nil
 		}
-		return nil, fmt.Errorf("telegram: password check: %w", err)
+		return nil, wizardErr("password check", err)
 
 	case "channel":
 		return fs.ConfigConfirm("channel_new", true, "channel",
@@ -209,7 +250,7 @@ func wizardStep(ctx context.Context, name string, m configmap.Mapper, in fs.Conf
 func sendCode(ctx context.Context, api authAPI, phone, resent string) (*fs.ConfigOut, error) {
 	hash, err := api.SendCode(ctx, phone)
 	if err != nil {
-		return nil, fmt.Errorf("telegram: send code: %w", err)
+		return nil, wizardErr("send code", err)
 	}
 	state := "code," + hash
 	msg := ""
@@ -224,6 +265,23 @@ func askCode(state, msg string) (*fs.ConfigOut, error) {
 	out, _ := fs.ConfigInput(state, "code", "Login code that Telegram sent to your account.")
 	out.Error = msg
 	return out, nil
+}
+
+// wizardErr wraps err of an RPC of the wizard. A flood wait that was too
+// long to sit out tells the user to retry later.
+func wizardErr(what string, err error) error {
+	if classify(err) == classFlood {
+		return fmt.Errorf("telegram: %s: Telegram asks to wait %v before trying again, wait and run the config again (%w)", what, floodWait(err), err)
+	}
+	return fmt.Errorf("telegram: %s: %w", what, err)
+}
+
+// loggedIn stores the new session and moves on.
+func loggedIn(name string, m configmap.Mapper, opt *Options) (*fs.ConfigOut, error) {
+	if err := commitSession(name, m); err != nil {
+		return nil, err
+	}
+	return afterLogin(opt)
 }
 
 // afterLogin moves on to the channel, unless one is set already.
@@ -327,7 +385,7 @@ type liveAuth struct {
 // and middlewares, and returns it with its close function. One client
 // serves all wizard states, so SendCode and SignIn share a connection.
 func newLiveAuth(ctx context.Context, opt *Options, m configmap.Mapper) (authAPI, func(), error) {
-	waiter, client := newGotdClient(opt, m, func(context.Context, floodwait.FloodWait) {})
+	waiter, client := newGotdClient(opt, m, func(_ context.Context, w floodwait.FloodWait) { logFloodWait("telegram login", w) })
 	runCtx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
 	done := make(chan error, 1)
