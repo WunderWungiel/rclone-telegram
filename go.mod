@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	github.com/rclone/rclone v1.76.0
 	github.com/stretchr/testify v1.12.1
+	modernc.org/sqlite v1.64.0
 )
 
 require (
@@ -267,7 +268,6 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.64.0 // indirect
 	moul.io/http2curl/v2 v2.3.0 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 	storj.io/common v0.0.0-20260818140313-d38275a3768b // indirect
