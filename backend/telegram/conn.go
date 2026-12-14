@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/contrib/middleware/floodwait"
@@ -46,6 +47,14 @@ const (
 )
 
 var errConnClosed = errors.New("telegram: connection closed")
+
+// uploadHandle is the invoker upload pieces go through for one running
+// client: a pool of connections to its DC, wrapped in the client's
+// middleware chain (per D2).
+type uploadHandle struct {
+	client *telegram.Client
+	inv    tg.Invoker
+}
 
 // newMiddlewares returns the middleware chain of the client, in order:
 // the flood waiter (which must be Run around the client), then the rate
@@ -123,6 +132,10 @@ type liveConn struct {
 	failures int   // consecutive failed starts
 	lastErr  error // error of the last failed start
 	fatal    bool  // lastErr won't go away by restarting
+
+	// upload is the invoker upload pieces go through for the running
+	// client, or nil when only its main connection is available.
+	upload atomic.Pointer[uploadHandle]
 }
 
 // newLiveConn returns the connection of remote name. Nothing happens
@@ -254,8 +267,9 @@ func (c *liveConn) run(ctx context.Context) {
 
 // newGotdClient builds the gotd client of a remote: session in the
 // remote's config, flood waiter and rate limiter. Run the client inside
-// waiter.Run.
-func newGotdClient(opt *Options, m configmap.Mapper, onWait func(context.Context, floodwait.FloodWait)) (*floodwait.Waiter, *telegram.Client) {
+// waiter.Run. The middlewares are returned to wrap invokers that don't
+// go through the client itself, such as the upload pool.
+func newGotdClient(opt *Options, m configmap.Mapper, onWait func(context.Context, floodwait.FloodWait)) (*floodwait.Waiter, []telegram.Middleware, *telegram.Client) {
 	waiter, middlewares := newMiddlewares(opt, onWait)
 	client := telegram.NewClient(opt.APIID, opt.APIHash, telegram.Options{
 		NoUpdates:      true,
@@ -263,13 +277,34 @@ func newGotdClient(opt *Options, m configmap.Mapper, onWait func(context.Context
 		Middlewares:    middlewares,
 		FilePoolSize:   int64(max(opt.DownloadConcurrency, 1)),
 	})
-	return waiter, client
+	return waiter, middlewares, client
+}
+
+// wrapInvoker wraps inv in mws, the first middleware outermost, the
+// same order gotd attaches them to the client.
+func wrapInvoker(inv tg.Invoker, mws []telegram.Middleware) tg.Invoker {
+	for i := len(mws) - 1; i >= 0; i-- {
+		inv = mws[i].Handle(inv)
+	}
+	return inv
+}
+
+// uploadPool builds the invoker upload pieces go through for the
+// running client: n connections to its DC sharing the primary session,
+// wrapped in the client's middleware chain — the same flood waiter and
+// rate limiter as the main connection (D2).
+func uploadPool(client *telegram.Client, mws []telegram.Middleware, n int) (tg.Invoker, error) {
+	pool, err := client.Pool(int64(n))
+	if err != nil {
+		return nil, err
+	}
+	return wrapInvoker(pool, mws), nil
 }
 
 // runClient runs one gotd client inside the flood waiter, until ctx is
 // done or the client fails.
 func (c *liveConn) runClient(ctx context.Context, ready func(*telegram.Client)) error {
-	waiter, client := newGotdClient(c.opt, c.m, c.logFlood)
+	waiter, mws, client := newGotdClient(c.opt, c.m, c.logFlood)
 	return waiter.Run(ctx, func(ctx context.Context) error {
 		return client.Run(ctx, func(ctx context.Context) error {
 			status, err := client.Auth().Status(ctx)
@@ -279,11 +314,24 @@ func (c *liveConn) runClient(ctx context.Context, ready func(*telegram.Client)) 
 			if !status.Authorized {
 				return fserrors.FatalError(authError(c.name, errors.New("not logged in")))
 			}
+			c.setUpload(client, mws)
 			ready(client)
 			<-ctx.Done()
 			return ctx.Err()
 		})
 	})
+}
+
+// setUpload records the invoker upload pieces go through while client
+// runs: a pool of opt.UploadConcurrency connections to its DC (D2). A
+// client that can't build its pool uploads over its main connection.
+func (c *liveConn) setUpload(client *telegram.Client, mws []telegram.Middleware) {
+	inv, err := uploadPool(client, mws, max(c.opt.UploadConcurrency, 1))
+	if err != nil {
+		fs.Debugf(c.name, "telegram: uploading over the main connection: %v", err)
+		inv = nil
+	}
+	c.upload.Store(&uploadHandle{client: client, inv: inv})
 }
 
 // logFlood logs a flood wait: at NOTICE level when it is long.
@@ -327,11 +375,24 @@ type liveAPI struct {
 
 var _ tgAPI = (*liveAPI)(nil)
 
-// raw returns the API of the running client.
+// raw returns the API over the client's main connection.
 func (a *liveAPI) raw(ctx context.Context) (*tg.Client, error) {
 	client, err := a.conn.ready(ctx)
 	if err != nil {
 		return nil, err
+	}
+	return client.API(), nil
+}
+
+// upload returns the API upload pieces go through: the pool of the
+// running client when it has one, else its main connection (D2).
+func (a *liveAPI) upload(ctx context.Context) (*tg.Client, error) {
+	client, err := a.conn.ready(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if h := a.conn.upload.Load(); h != nil && h.client == client && h.inv != nil {
+		return tg.NewClient(h.inv), nil
 	}
 	return client.API(), nil
 }
@@ -353,7 +414,7 @@ func (a *liveAPI) wrap(err error) error {
 
 // SaveFilePart implements tgAPI.
 func (a *liveAPI) SaveFilePart(ctx context.Context, req *tg.UploadSaveFilePartRequest) error {
-	api, err := a.raw(ctx)
+	api, err := a.upload(ctx)
 	if err != nil {
 		return err
 	}
@@ -369,7 +430,7 @@ func (a *liveAPI) SaveFilePart(ctx context.Context, req *tg.UploadSaveFilePartRe
 
 // SaveBigFilePart implements tgAPI.
 func (a *liveAPI) SaveBigFilePart(ctx context.Context, req *tg.UploadSaveBigFilePartRequest) error {
-	api, err := a.raw(ctx)
+	api, err := a.upload(ctx)
 	if err != nil {
 		return err
 	}

@@ -137,7 +137,7 @@ exercise backup, prune, data verification, crash recovery and restore.
 | Decision | Backend behaviour |
 | --- | --- |
 | D1 | Files larger than `chunk_size` use multiple documents. The part size is capped by the account's limit, 2000 MiB for the probed free account. The 1024-character default caption budget also limits escaped filenames. An oversized record returns `fs.ErrorFileNameTooLong`. |
-| D2 | The backend defaults to four in-flight upload pieces. The current build sends these over the main connection. The pooled-connection figures below are probe measurements. |
+| D2 | The backend defaults to four in-flight upload pieces, sent over a pool of `upload_concurrency` connections to the home DC that shares the client's flood waiter and rate limiter. |
 | D3 | The default is four concurrent download spans per file. File reads use the document's DC. |
 | D4 | A rejected cached file reference is refreshed from its message once per read attempt, then reused. |
 | D5 | Empty files use a text record. |

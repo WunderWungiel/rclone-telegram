@@ -385,7 +385,7 @@ type liveAuth struct {
 // and middlewares, and returns it with its close function. One client
 // serves all wizard states, so SendCode and SignIn share a connection.
 func newLiveAuth(ctx context.Context, opt *Options, m configmap.Mapper) (authAPI, func(), error) {
-	waiter, client := newGotdClient(opt, m, func(_ context.Context, w floodwait.FloodWait) { logFloodWait("telegram login", w) })
+	waiter, _, client := newGotdClient(opt, m, func(_ context.Context, w floodwait.FloodWait) { logFloodWait("telegram login", w) })
 	runCtx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
 	done := make(chan error, 1)

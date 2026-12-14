@@ -26,21 +26,12 @@ func testFloodWait(d time.Duration) floodwait.FloodWait {
 	return floodwait.FloodWait{Duration: d, Name: "upload.saveFilePart", PerType: true}
 }
 
-// chain wraps next in mws like gotd does: the first middleware is the
-// outermost.
-func chain(next tg.Invoker, mws []telegram.Middleware) tg.Invoker {
-	for i := len(mws) - 1; i >= 0; i-- {
-		next = mws[i].Handle(next)
-	}
-	return next
-}
-
 // runChain runs f with the production middleware chain over stub, inside
 // the Waiter's Run.
 func runChain(t *testing.T, opt *Options, stub telegram.InvokeFunc, f func(ctx context.Context, inv tg.Invoker)) {
 	t.Helper()
 	waiter, mws := newMiddlewares(opt, func(context.Context, floodwait.FloodWait) {})
-	inv := chain(stub, mws)
+	inv := wrapInvoker(stub, mws)
 	err := waiter.Run(context.Background(), func(ctx context.Context) error {
 		f(ctx, inv)
 		return nil
@@ -148,6 +139,32 @@ func testConn(f func(ctx context.Context, ready func(*telegram.Client)) error) *
 	c.connect = f
 	c.retryDelay = time.Millisecond
 	return c
+}
+
+func TestSaveFilePartUsesUploadPool(t *testing.T) {
+	var calls atomic.Int32
+	stub := telegram.InvokeFunc(func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+		calls.Add(1)
+		output.(*tg.BoolBox).Bool = &tg.BoolTrue{}
+		return nil
+	})
+	client := telegram.NewClient(1, "test", telegram.Options{})
+	c := testConn(func(ctx context.Context, ready func(*telegram.Client)) error {
+		ready(client)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, err := c.API(ctx)
+	require.NoError(t, err)
+
+	// The pool of the running client takes the upload pieces (D2).
+	c.upload.Store(&uploadHandle{client: client, inv: stub})
+	require.NoError(t, a.SaveFilePart(ctx, &tg.UploadSaveFilePartRequest{FileID: 7, FilePart: 0, Bytes: []byte("x")}))
+	assert.Equal(t, int32(1), calls.Load(), "SaveFilePart went through the upload pool")
+	require.NoError(t, a.SaveBigFilePart(ctx, &tg.UploadSaveBigFilePartRequest{FileID: 7, FilePart: 0, FileTotalParts: 1, Bytes: []byte("x")}))
+	assert.Equal(t, int32(2), calls.Load(), "SaveBigFilePart went through the upload pool")
 }
 
 func TestLiveConnReadyAndClose(t *testing.T) {
