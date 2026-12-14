@@ -49,8 +49,14 @@ func (o *Object) ID() string { return o.entry.Load().ID }
 // Size returns the file size in bytes.
 func (o *Object) Size() int64 { return o.entry.Load().Size }
 
-// ModTime returns the stored modification time.
-func (o *Object) ModTime(context.Context) time.Time { return time.Unix(0, o.entry.Load().ModTime) }
+// ModTime returns the stored modification time, or the zero time if unset.
+func (o *Object) ModTime(context.Context) time.Time {
+	mt := o.entry.Load().ModTime
+	if mt == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, mt)
+}
 
 // Storable reports whether the file can be copied.
 func (o *Object) Storable() bool { return true }

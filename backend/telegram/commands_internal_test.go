@@ -42,6 +42,39 @@ func TestRebuildCommand(t *testing.T) {
 	require.Positive(t, fake.callCount(mGetHistory))
 }
 
+func TestRebuildFlushesPendingDeletes(t *testing.T) {
+	ctx, ci := fs.AddConfig(t.Context())
+	ci.LowLevelRetries = 1
+	opt := storeOptions(t)
+	fake := newFakeTG(t)
+	postStoreGenesis(t, fake)
+	s := testStore(t, ctx, &opt, fake)
+	f, err := newFsWith(ctx, "test", "", &opt, s)
+	require.NoError(t, err)
+
+	obj := putOpsFile(t, f, "gone", []byte("gone"), time.Now())
+	parts, err := s.ix().Parts(ctx, obj.(*Object).ID())
+	require.NoError(t, err)
+	require.Len(t, parts, 1)
+	msgID := parts[0].MsgID
+
+	fake.failNext[mDeleteMessages] = []error{errFakeTransport}
+	require.Error(t, obj.Remove(ctx))
+	pending, err := s.ix().PendingDeletes(ctx, 100)
+	require.NoError(t, err)
+	require.Contains(t, pending, msgID)
+	require.Contains(t, fake.msgs, msgID)
+
+	_, err = f.Command(ctx, "rebuild", nil, nil)
+	require.NoError(t, err)
+	require.NotContains(t, fake.msgs, msgID)
+	_, err = f.NewObject(ctx, "gone")
+	require.ErrorIs(t, err, fs.ErrorObjectNotFound)
+	pending, err = s.ix().PendingDeletes(ctx, 100)
+	require.NoError(t, err)
+	require.Empty(t, pending)
+}
+
 func TestRebuildConcurrentReadersNoRace(t *testing.T) {
 	ctx := t.Context()
 	f, _ := newOpsFs(t)
@@ -104,13 +137,12 @@ func commandsFileRecord(parent, name string, data []byte) record.Record {
 	}
 }
 
-func fsckReportOf(t *testing.T, f *Fs, opt map[string]string) fsckReport {
+func fsckReportOf(t *testing.T, f *Fs, opt map[string]string) (fsckReport, error) {
 	t.Helper()
 	out, err := f.Command(t.Context(), "fsck", nil, opt)
-	require.NoError(t, err)
 	report, ok := out.(fsckReport)
 	require.True(t, ok, "fsck returns an fsckReport: %T", out)
-	return report
+	return report, err
 }
 
 func TestFsckFindsAndFixes(t *testing.T) {
@@ -137,7 +169,8 @@ func TestFsckFindsAndFixes(t *testing.T) {
 	delete(fake.msgs, missingMsg)
 	fake.mu.Unlock()
 
-	report := fsckReportOf(t, f, map[string]string{"verify": ""})
+	report, err := fsckReportOf(t, f, map[string]string{"verify": ""})
+	require.Error(t, err)
 	require.Equal(t, "ok", report.Integrity)
 	require.NotEmpty(t, report.Unbound)
 	require.NotEmpty(t, report.Incomplete)
@@ -145,10 +178,12 @@ func TestFsckFindsAndFixes(t *testing.T) {
 	require.Zero(t, report.Pending)
 	require.Zero(t, report.Fixed)
 
-	report = fsckReportOf(t, f, map[string]string{"verify": "", "fix": ""})
+	report, err = fsckReportOf(t, f, map[string]string{"verify": "", "fix": ""})
+	require.Error(t, err)
 	require.Positive(t, report.Fixed)
 
-	report = fsckReportOf(t, f, map[string]string{"verify": ""})
+	report, err = fsckReportOf(t, f, map[string]string{"verify": ""})
+	require.NoError(t, err)
 	require.Equal(t, "ok", report.Integrity)
 	require.Empty(t, report.Unbound)
 	require.Empty(t, report.Incomplete)

@@ -297,6 +297,9 @@ func (s *store) refreshPart(ctx context.Context, part index.Part) (index.Part, e
 // Read implements io.Reader.
 func (r *downloadReader) Read(p []byte) (int, error) {
 	if r.closed.Load() {
+		if r.err != nil {
+			return 0, r.err
+		}
 		return 0, io.EOF
 	}
 	for len(r.cur) == 0 {

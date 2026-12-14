@@ -63,7 +63,8 @@ REUSE_SRC=1 KEEP_REPO=1 PHASES=rebuild,check,restore scripts/restic-trial.sh 0
 ```
 
 Examine the fsck JSON for integrity, pending deletes, unbound entries,
-incomplete entries and missing messages. If the post-crash report lists
+incomplete entries and missing messages. `fsck` exits nonzero when any of
+those findings is present. If the post-crash report lists
 incomplete entries, compare their newest part timestamps with the
 configured `orphan_age`. This query prints the age of each in seconds.
 

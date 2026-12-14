@@ -69,7 +69,8 @@ re-reads the whole channel into a fresh database and reports the counts.`,
 			Long: `Checks the SQLite database, lists unbound entities, incomplete files
 and pending deletions, and with -o verify confirms that every indexed
 message still exists. With -o fix it removes unbound and incomplete
-entities and the entities whose messages are missing.`,
+entities and the entities whose messages are missing. Exits nonzero
+when the report is not clean.`,
 			Opts: map[string]string{
 				"verify": "check that every indexed message still exists in the channel",
 				"fix":    "remove unbound and incomplete entities and the entries whose messages are missing",

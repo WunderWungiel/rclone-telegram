@@ -2,7 +2,9 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"strconv"
@@ -29,6 +31,20 @@ type fsckReport struct {
 	Fixed      int      `json:"fixed"`
 }
 
+// problemError returns an error when the report is not clean, so fsck exits
+// nonzero on findings. The error carries the JSON report for CLI users.
+func (r fsckReport) problemError() error {
+	if r.Integrity == "ok" && r.Pending == 0 && len(r.Unbound) == 0 &&
+		len(r.Incomplete) == 0 && len(r.Missing) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		return fmt.Errorf("telegram: fsck found problems")
+	}
+	return fmt.Errorf("telegram: fsck found problems: %s", data)
+}
+
 // Command runs a backend-specific command.
 func (f *Fs) Command(ctx context.Context, name string, arg []string, opt map[string]string) (any, error) {
 	switch name {
@@ -38,6 +54,9 @@ func (f *Fs) Command(ctx context.Context, name string, arg []string, opt map[str
 		report, err := f.s.fsck(ctx, optBool(opt, "verify"), optBool(opt, "fix"))
 		if err != nil {
 			return nil, err
+		}
+		if err := report.problemError(); err != nil {
+			return report, err
 		}
 		return report, nil
 	case "backup-db":
@@ -74,6 +93,11 @@ func (s *store) rebuild(ctx context.Context) (map[string]int, error) {
 	defer s.replayMu.Unlock()
 	s.backupWG.Wait()
 
+	// Deletes queued by earlier best-effort removals must reach Telegram
+	// before the old index is closed, or a replay would resurrect them.
+	if err := s.flushDeletes(ctx); err != nil {
+		return nil, err
+	}
 	if err := s.ix().Close(); err != nil {
 		return nil, err
 	}

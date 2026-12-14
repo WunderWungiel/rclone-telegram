@@ -292,7 +292,7 @@ func TestUploadCancelNoCompletion(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, pending)
 	require.Eventually(t, func() bool {
-		return runtime.NumGoroutine() <= baseline+1
+		return runtime.NumGoroutine() <= baseline
 	}, time.Second, 10*time.Millisecond)
 }
 

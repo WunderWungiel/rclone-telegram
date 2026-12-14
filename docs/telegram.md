@@ -69,13 +69,15 @@ container must rescan the channel before the first listing
   contents still live in the channel.
 - **fsck** reports SQLite integrity, unbound entities, incomplete uploads
   and pending deletes. With `-o verify` it also reports missing Telegram
-  messages. Check the JSON even if the command exits successfully. A
-   clean report has `integrity: "ok"`, `pending: 0` and no missing,
-   unbound or incomplete entries. The remote portion of this check
-   confirms message existence (D9). `-o fix` removes unbound and incomplete
-  entries and drops affected entries or subtrees when their messages
-  are missing. Run it only when you intend to discard those entries
-  (`TestFsckFindsAndFixes`).
+  messages. The command exits nonzero when the report is not clean: an
+  integrity failure, pending deletes, or missing, unbound or incomplete
+  entries; the error carries the report JSON. A clean report has
+  `integrity: "ok"`, `pending: 0` and no missing, unbound or incomplete
+  entries. The remote portion of this check confirms message existence
+  (D9). `-o fix` removes unbound and incomplete entries and drops affected
+  entries or subtrees when their messages are missing. It still exits
+  nonzero because the report lists the problems it found. Run it only when
+  you intend to discard those entries (`TestFsckFindsAndFixes`).
 - **rebuild** moves the database to `<db>.pre-rebuild-<unix>`, replays
   the channel into a new database and prints counts. If the DB is
   absent, the next access automatically replays the channel before
@@ -90,6 +92,23 @@ uploads whose newest part is older than `orphan_age` (24 hours by
 default). A younger incomplete upload can appear in the fsck report
 without appearing in file listings (`TestCrashBetweenSendAndApply`,
 `TestCatchUpDeletesStaleIncomplete`).
+
+## Crash safety
+
+Each record is applied in a SQLite transaction (`synchronous=FULL`) before
+its mutation is acknowledged. Catch-up replays the channel from the
+persisted checkpoint, so a crash between posting a message and indexing it
+is repaired on the next start. Three floor sources keep the checkpoint from
+moving past unsettled messages: `unapplied` holds the floors of sent
+message ids not yet indexed; `uncertainFloor` holds the floor of a send
+whose outcome could not be found in history; and `replayFloor` holds the
+on-disk checkpoint while it trails the newest applied id, until the
+startup replay succeeds. Deletes are committed to `pending_deletes` before
+the Telegram messages are removed and are flushed at startup and before a
+rebuild closes the index. A message that was sent but must not be indexed
+(such as a failed upload cleanup) is queued through `discardSent` as a
+pending-delete tombstone first, so catch-up skips it and a crash cannot
+resurrect it.
 
 ## Using restic and Backrest
 
@@ -172,7 +191,9 @@ go run github.com/rclone/rclone/fstest/test_all -backends telegram
 The Task 12 live run reported 239 passing integration checks, a passing
 `test_all` run, and a 100 MiB writable mount copy, rename, readback
 with matching MD5 and removal. Its final `fsck -o verify` reported SQLite integrity
-OK with zero pending deletes and no missing messages.
+OK with zero pending deletes and no missing messages. The `rclone test
+info --all` run reported only `/` and NUL as needing escaping, with the
+other name checks passing, so the encoder stayed unchanged.
 
 ## Options
 

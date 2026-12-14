@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/WunderWungiel/rclone-telegram/backend/telegram/index"
 	"github.com/WunderWungiel/rclone-telegram/backend/telegram/record"
 )
 
@@ -227,6 +228,12 @@ func TestHashHonoursType(t *testing.T) {
 	_, err = o.Hash(ctx, hash.SHA256)
 	require.ErrorIs(t, err, hash.ErrUnsupported)
 	require.Equal(t, rec.ModTime, o.ModTime(ctx).UnixNano())
+}
+
+func TestModTimeUnsetIsZero(t *testing.T) {
+	o := &Object{}
+	o.entry.Store(&index.Entry{})
+	require.True(t, o.ModTime(t.Context()).IsZero())
 }
 
 func TestFsShutdownFlushesSharedStore(t *testing.T) {

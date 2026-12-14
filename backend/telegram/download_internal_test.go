@@ -221,6 +221,30 @@ func TestOpenMissingMessage(t *testing.T) {
 	require.NoError(t, rc.Close())
 }
 
+func TestOpenErrorPersistsAfterClose(t *testing.T) {
+	ctx := t.Context()
+	fake := newFakeTG(t)
+	postStoreGenesis(t, fake)
+	opt := storeOptions(t)
+	opt.ChunkSize = 1 << 20
+	f := testFs(t, &opt, fake, "")
+	data := uploadTestData(testMiB + 100)
+	obj, err := f.Put(ctx, bytes.NewReader(data), uploadSrc("file", int64(len(data)), time.Now()))
+	require.NoError(t, err)
+
+	parts, err := f.s.ix().Parts(ctx, obj.(*Object).ID())
+	require.NoError(t, err)
+	require.NoError(t, fake.DeleteMessages(ctx, []int{parts[0].MsgID}))
+
+	rc, err := obj.Open(ctx, &fs.RangeOption{Start: 0, End: 4095})
+	require.NoError(t, err)
+	_, err = io.ReadAll(rc)
+	require.ErrorIs(t, err, ErrDataMissing)
+	require.NoError(t, rc.Close())
+	_, err = rc.Read(make([]byte, 1))
+	require.ErrorIs(t, err, ErrDataMissing, "Close must not turn a failed span into clean EOF")
+}
+
 func TestOpenCloseEarlyNoLeak(t *testing.T) {
 	ctx := t.Context()
 	fake := newFakeTG(t)
