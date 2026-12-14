@@ -44,7 +44,7 @@ func (f *Fs) Command(ctx context.Context, name string, arg []string, opt map[str
 		if len(arg) != 1 {
 			return nil, errors.New("telegram: backup-db needs exactly one destination path")
 		}
-		if err := f.s.idx.Backup(ctx, arg[0]); err != nil {
+		if err := f.s.ix().Backup(ctx, arg[0]); err != nil {
 			return nil, err
 		}
 		return map[string]string{"path": arg[0]}, nil
@@ -74,7 +74,7 @@ func (s *store) rebuild(ctx context.Context) (map[string]int, error) {
 	defer s.replayMu.Unlock()
 	s.backupWG.Wait()
 
-	if err := s.idx.Close(); err != nil {
+	if err := s.ix().Close(); err != nil {
 		return nil, err
 	}
 	oldPath := s.dbPath + ".pre-rebuild-" + strconv.FormatInt(time.Now().Unix(), 10)
@@ -90,7 +90,7 @@ func (s *store) rebuild(ctx context.Context) (map[string]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.idx = idx
+	s.idx.Store(idx)
 
 	s.mu.Lock()
 	s.maxApplied = 0
@@ -114,25 +114,25 @@ func (s *store) reopen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.idx = idx
+	s.idx.Store(idx)
 	return nil
 }
 
 func (s *store) rebuildStats(ctx context.Context, stats CatchUpStats) (map[string]int, error) {
-	_, files, err := s.idx.Usage(ctx)
+	_, files, err := s.ix().Usage(ctx)
 	if err != nil {
 		return nil, err
 	}
-	unbound, err := s.idx.Unbound(ctx)
+	unbound, err := s.ix().Unbound(ctx)
 	if err != nil {
 		return nil, err
 	}
-	incomplete, err := s.idx.Incomplete(ctx, math.MaxInt64)
+	incomplete, err := s.ix().Incomplete(ctx, math.MaxInt64)
 	if err != nil {
 		return nil, err
 	}
 	dirs := 0
-	err = s.idx.Walk(ctx, record.RootID, func(_ string, entry index.Entry) error {
+	err = s.ix().Walk(ctx, record.RootID, func(_ string, entry index.Entry) error {
 		if entry.Kind == string(record.KindDir) {
 			dirs++
 		}
@@ -162,13 +162,13 @@ func (s *store) rebuildStats(ctx context.Context, stats CatchUpStats) (map[strin
 // the channel.
 func (s *store) fsck(ctx context.Context, verify, fix bool) (fsckReport, error) {
 	var report fsckReport
-	if err := s.idx.IntegrityCheck(ctx); err != nil {
+	if err := s.ix().IntegrityCheck(ctx); err != nil {
 		report.Integrity = err.Error()
 	} else {
 		report.Integrity = "ok"
 	}
 
-	unbound, err := s.idx.Unbound(ctx)
+	unbound, err := s.ix().Unbound(ctx)
 	if err != nil {
 		return report, err
 	}
@@ -177,13 +177,13 @@ func (s *store) fsck(ctx context.Context, verify, fix bool) (fsckReport, error) 
 		report.Unbound = append(report.Unbound, entry.ID)
 	}
 
-	incomplete, err := s.idx.Incomplete(ctx, math.MaxInt64)
+	incomplete, err := s.ix().Incomplete(ctx, math.MaxInt64)
 	if err != nil {
 		return report, err
 	}
 	report.Incomplete = incomplete
 
-	pending, err := s.idx.PendingDeletes(ctx, math.MaxInt32)
+	pending, err := s.ix().PendingDeletes(ctx, math.MaxInt32)
 	if err != nil {
 		return report, err
 	}
@@ -230,7 +230,7 @@ func (s *store) missingMessages(ctx context.Context) ([]int, error) {
 		}
 		return nil
 	}
-	err := s.idx.ForEachMsg(ctx, func(id int) error {
+	err := s.ix().ForEachMsg(ctx, func(id int) error {
 		batch = append(batch, id)
 		if len(batch) >= verifyBatch {
 			return check()
@@ -274,7 +274,7 @@ func (s *store) fixFsck(ctx context.Context, unbound []index.Entry, incomplete [
 		}
 	}
 	for _, msgID := range missing {
-		owner, err := s.idx.OwnerOf(ctx, msgID)
+		owner, err := s.ix().OwnerOf(ctx, msgID)
 		if errors.Is(err, index.ErrNotFound) {
 			continue
 		}
@@ -294,14 +294,14 @@ func (s *store) fixFsck(ctx context.Context, unbound []index.Entry, incomplete [
 // removeForFsck removes one entity, taking a whole subtree for a directory
 // that still has children. It reports whether an entity was removed.
 func (s *store) removeForFsck(ctx context.Context, id string) (bool, error) {
-	err := s.idx.RemoveEntity(ctx, id)
+	err := s.ix().RemoveEntity(ctx, id)
 	switch {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, index.ErrNotFound):
 		return false, nil
 	case errors.Is(err, index.ErrNotEmpty):
-		if err := s.idx.RemoveSubtree(ctx, id); err != nil {
+		if err := s.ix().RemoveSubtree(ctx, id); err != nil {
 			if errors.Is(err, index.ErrNotFound) {
 				return false, nil
 			}

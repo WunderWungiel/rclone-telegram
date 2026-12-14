@@ -93,7 +93,7 @@ func threePartObject(t *testing.T, ctx context.Context, fake *fakeTG) (*Fs, fs.O
 	data := uploadTestData(2*testMiB + 12345)
 	obj, err := f.Put(ctx, bytes.NewReader(data), uploadSrc("file", int64(len(data)), time.Now()))
 	require.NoError(t, err)
-	parts, err := f.s.idx.Parts(ctx, obj.(*Object).ID())
+	parts, err := f.s.ix().Parts(ctx, obj.(*Object).ID())
 	require.NoError(t, err)
 	require.Len(t, parts, 3)
 	return f, obj, data
@@ -146,7 +146,7 @@ func TestOpenRefreshesFileReference(t *testing.T) {
 	require.NoError(t, err)
 
 	id := obj.(*Object).ID()
-	before, err := f.s.idx.Parts(ctx, id)
+	before, err := f.s.ix().Parts(ctx, id)
 	require.NoError(t, err)
 	oldRef := append([]byte(nil), before[0].Doc.FileRef...)
 	msgsBefore := fake.callCount(mGetMessages)
@@ -155,7 +155,7 @@ func TestOpenRefreshesFileReference(t *testing.T) {
 	require.Equal(t, data[:4096], readRange(t, ctx, obj, 0, 4096))
 	require.Equal(t, msgsBefore+1, fake.callCount(mGetMessages))
 
-	after, err := f.s.idx.Parts(ctx, id)
+	after, err := f.s.ix().Parts(ctx, id)
 	require.NoError(t, err)
 	require.NotEqual(t, oldRef, after[0].Doc.FileRef)
 	require.Equal(t, after[0].Doc.FileRef, fake.docRef(after[0].MsgID))
@@ -186,7 +186,7 @@ func TestOpenRefreshesFileReferenceOncePerPart(t *testing.T) {
 	data := uploadTestData(3 * testMiB)
 	obj, err := f.Put(ctx, bytes.NewReader(data), uploadSrc("file", int64(len(data)), time.Now()))
 	require.NoError(t, err)
-	parts, err := f.s.idx.Parts(ctx, obj.(*Object).ID())
+	parts, err := f.s.ix().Parts(ctx, obj.(*Object).ID())
 	require.NoError(t, err)
 	require.Len(t, parts, 1)
 
@@ -208,7 +208,7 @@ func TestOpenMissingMessage(t *testing.T) {
 	obj, err := f.Put(ctx, bytes.NewReader(data), uploadSrc("file", int64(len(data)), time.Now()))
 	require.NoError(t, err)
 
-	parts, err := f.s.idx.Parts(ctx, obj.(*Object).ID())
+	parts, err := f.s.ix().Parts(ctx, obj.(*Object).ID())
 	require.NoError(t, err)
 	require.NoError(t, fake.DeleteMessages(ctx, []int{parts[0].MsgID}))
 

@@ -109,16 +109,16 @@ func TestCrashBetweenSendAndApply(t *testing.T) {
 	part.SHA1 = "e0c9035898dd52fc65c41454cec9c4d2611bfb37"
 	_, err = s.send(ctx, m, part, storeMedia(t, fake))
 	require.NoError(t, err)
-	_, err = s.idx.Lookup(ctx, "dir")
+	_, err = s.ix().Lookup(ctx, "dir")
 	require.ErrorIs(t, err, index.ErrNotFound)
-	require.NoError(t, s.idx.Close()) // Simulate exit without store checkpointing.
+	require.NoError(t, s.ix().Close()) // Simulate exit without store checkpointing.
 
 	resumed := testStore(t, ctx, &opt, fake)
 	require.NoError(t, resumed.open(ctx))
-	entry, err := resumed.idx.Lookup(ctx, "dir/file")
+	entry, err := resumed.ix().Lookup(ctx, "dir/file")
 	require.NoError(t, err)
 	require.Equal(t, int64(2), entry.Size)
-	checkpoint, err := resumed.idx.Checkpoint(ctx)
+	checkpoint, err := resumed.ix().Checkpoint(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 4, checkpoint)
 	historyCalls := fake.calls[mGetHistory]
@@ -144,7 +144,7 @@ func TestCatchUpDeletesStaleIncomplete(t *testing.T) {
 	require.NoError(t, s.open(ctx))
 	require.NotContains(t, fake.msgs, stale.ID)
 	require.Contains(t, fake.msgs, fresh.ID)
-	pending, err := s.idx.PendingDeletes(ctx, 100)
+	pending, err := s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 }
@@ -179,15 +179,15 @@ func TestDeleteOrderIndexFirst(t *testing.T) {
 	s.end(m)
 	fake.failNext[mDeleteMessages] = []error{errFakeTransport, errFakeTransport}
 	require.Error(t, s.removeEntities(ctx, dir.ID))
-	_, err = s.idx.Lookup(ctx, "dir")
+	_, err = s.ix().Lookup(ctx, "dir")
 	require.ErrorIs(t, err, index.ErrNotFound)
-	pending, err := s.idx.PendingDeletes(ctx, 100)
+	pending, err := s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.Equal(t, []int{msg.ID}, pending)
 	require.Contains(t, fake.msgs, msg.ID)
 
 	require.NoError(t, s.open(ctx))
-	pending, err = s.idx.PendingDeletes(ctx, 100)
+	pending, err = s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 	require.NotContains(t, fake.msgs, msg.ID)
@@ -263,9 +263,9 @@ func TestCheckpointKeepsUnappliedSendForReplay(t *testing.T) {
 	fake.info.TTLPeriod = 0
 	reopened = testStore(t, ctx, &opt, fake)
 	require.NoError(t, reopened.open(ctx))
-	_, err = reopened.idx.Lookup(ctx, "unapplied")
+	_, err = reopened.ix().Lookup(ctx, "unapplied")
 	require.NoError(t, err)
-	_, err = reopened.idx.Lookup(ctx, "applied")
+	_, err = reopened.ix().Lookup(ctx, "applied")
 	require.NoError(t, err)
 }
 
@@ -308,7 +308,7 @@ func TestRemoveEntitiesRetriesQueuedDeletion(t *testing.T) {
 	require.Error(t, s.removeEntities(ctx, dir.ID))
 	require.NoError(t, s.removeEntities(ctx, dir.ID))
 	require.NotContains(t, fake.msgs, msg.ID)
-	pending, err := s.idx.PendingDeletes(ctx, 100)
+	pending, err := s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 }

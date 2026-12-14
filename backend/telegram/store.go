@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/tg"
@@ -31,7 +32,7 @@ const (
 type mutation struct{ floor int }
 
 type store struct {
-	idx    *index.Index
+	idx    atomic.Pointer[index.Index]
 	api    tgAPI
 	opt    Options
 	name   string
@@ -62,6 +63,10 @@ type store struct {
 	backupRunning bool
 	lastBackup    time.Time
 }
+
+// ix returns the current index. Safe to read while a rebuild swaps the
+// index out from under the store.
+func (s *store) ix() *index.Index { return s.idx.Load() }
 
 var (
 	storesMu    sync.Mutex
@@ -150,11 +155,12 @@ func newStoreWith(ctx context.Context, name string, opt *Options, api tgAPI, dbP
 		return nil, errors.Join(err, idx.Close())
 	}
 	s := &store{
-		idx: idx, api: api, opt: *opt, name: name, pacer: fs.NewPacer(ctx, nil),
+		api: api, opt: *opt, name: name, pacer: fs.NewPacer(ctx, nil),
 		dbPath: dbPath, openGate: make(chan struct{}, 1),
 		active: make(map[*mutation]struct{}), unapplied: make(map[int]int),
 		maxApplied: maxApplied, checkpoint: checkpoint, lastBackup: time.Now(),
 	}
+	s.idx.Store(idx)
 	if checkpoint < maxApplied {
 		s.replayFloor = &checkpoint
 	}
@@ -183,10 +189,10 @@ func (s *store) shutdown() error {
 	s.stopOnce.Do(func() {
 		err := s.saveCheckpoint(context.Background(), true)
 		s.backupWG.Wait()
-		if backupErr := s.backupIndex(context.Background(), s.idx); backupErr != nil {
+		if backupErr := s.backupIndex(context.Background(), s.ix()); backupErr != nil {
 			fs.Errorf(s.name, "telegram: backing up index: %v", backupErr)
 		}
-		s.stopErr = errors.Join(err, s.idx.Close(), closeStoreAPI(s.api))
+		s.stopErr = errors.Join(err, s.ix().Close(), closeStoreAPI(s.api))
 	})
 	return s.stopErr
 }
@@ -240,7 +246,7 @@ func (s *store) saveCheckpoint(ctx context.Context, force bool) error {
 	if value == s.checkpoint || (!force && time.Since(s.lastCheckpoint) < checkpointEvery) {
 		return nil
 	}
-	if err := s.idx.SetCheckpoint(ctx, value); err != nil {
+	if err := s.ix().SetCheckpoint(ctx, value); err != nil {
 		return err
 	}
 	s.checkpoint = value
@@ -249,7 +255,7 @@ func (s *store) saveCheckpoint(ctx context.Context, force bool) error {
 }
 
 func (s *store) apply(ctx context.Context, m index.Msg) (index.Effect, error) {
-	effect, err := s.idx.Apply(ctx, m)
+	effect, err := s.ix().Apply(ctx, m)
 	if err != nil {
 		return index.Effect{}, err
 	}
@@ -292,7 +298,7 @@ func (s *store) catchUpLocked(ctx context.Context, from int) (CatchUpStats, erro
 	if err != nil {
 		return stats, err
 	}
-	incomplete, err := s.idx.Incomplete(ctx, time.Now().Add(-time.Duration(s.opt.OrphanAge)).Unix())
+	incomplete, err := s.ix().Incomplete(ctx, time.Now().Add(-time.Duration(s.opt.OrphanAge)).Unix())
 	if err != nil {
 		return stats, err
 	}
@@ -312,7 +318,7 @@ func (s *store) catchUpLocked(ctx context.Context, from int) (CatchUpStats, erro
 	if err := s.saveCheckpoint(ctx, true); err != nil {
 		return stats, err
 	}
-	return stats, s.idx.SetMeta(ctx, "synced_at", time.Now().UTC().Format(time.RFC3339))
+	return stats, s.ix().SetMeta(ctx, "synced_at", time.Now().UTC().Format(time.RFC3339))
 }
 
 func (s *store) replayHistory(ctx context.Context, last int) (CatchUpStats, error) {
@@ -351,7 +357,7 @@ func (s *store) removeEntities(ctx context.Context, ids ...string) error {
 	for _, id := range ids {
 		// A prior attempt may have removed the entity and left its
 		// messages queued when the Telegram request failed.
-		if err := s.idx.RemoveEntity(ctx, id); err != nil && !errors.Is(err, index.ErrNotFound) {
+		if err := s.ix().RemoveEntity(ctx, id); err != nil && !errors.Is(err, index.ErrNotFound) {
 			return errors.Join(err, s.flushDeletes(ctx))
 		}
 	}
@@ -368,7 +374,7 @@ func (s *store) removeEntitiesBestEffort(ctx context.Context, ids ...string) err
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	for _, id := range ids {
-		if err := s.idx.RemoveEntity(cleanupCtx, id); err != nil && !errors.Is(err, index.ErrNotFound) {
+		if err := s.ix().RemoveEntity(cleanupCtx, id); err != nil && !errors.Is(err, index.ErrNotFound) {
 			return err
 		}
 	}
@@ -382,7 +388,7 @@ func (s *store) flushDeletes(ctx context.Context) error {
 	s.deleteMu.Lock()
 	defer s.deleteMu.Unlock()
 	for {
-		ids, err := s.idx.PendingDeletes(ctx, maxDeleteIDs)
+		ids, err := s.ix().PendingDeletes(ctx, maxDeleteIDs)
 		if err != nil || len(ids) == 0 {
 			return err
 		}
@@ -391,7 +397,7 @@ func (s *store) flushDeletes(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
-		if err := s.idx.AckDeleted(ctx, ids); err != nil {
+		if err := s.ix().AckDeleted(ctx, ids); err != nil {
 			return err
 		}
 	}
@@ -409,7 +415,7 @@ func (s *store) maybeBackup(ctx context.Context) {
 	}
 	s.backupRunning = true
 	s.lastBackup = time.Now()
-	ix := s.idx
+	ix := s.ix()
 	s.backupWG.Add(1)
 	s.backupMu.Unlock()
 
@@ -487,12 +493,12 @@ func (s *store) open(ctx context.Context) error {
 	if err := s.flushDeletes(ctx); err != nil {
 		return err
 	}
-	checkpoint, err := s.idx.Checkpoint(ctx)
+	checkpoint, err := s.ix().Checkpoint(ctx)
 	if err != nil {
 		return err
 	}
 	from := checkpoint + 1
-	syncedAt, err := s.idx.GetMeta(ctx, "synced_at")
+	syncedAt, err := s.ix().GetMeta(ctx, "synced_at")
 	if err != nil && !errors.Is(err, index.ErrNotFound) {
 		return err
 	}

@@ -725,7 +725,7 @@ func (s *store) verifyUpload(ctx context.Context, doc *index.Doc, want [][]byte,
 func (s *store) discardSent(ctx context.Context, id int) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	if err := s.idx.QueueDelete(cleanupCtx, id); err != nil {
+	if err := s.ix().QueueDelete(cleanupCtx, id); err != nil {
 		return err
 	}
 	s.mu.Lock()

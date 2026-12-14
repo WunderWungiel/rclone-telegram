@@ -41,7 +41,7 @@ func objectBytes(t *testing.T, ctx context.Context, fake *fakeTG, f *Fs, remote 
 	t.Helper()
 	obj, err := f.NewObject(ctx, remote)
 	require.NoError(t, err)
-	parts, err := f.s.idx.Parts(ctx, obj.(*Object).ID())
+	parts, err := f.s.ix().Parts(ctx, obj.(*Object).ID())
 	require.NoError(t, err)
 	var out []byte
 	for _, part := range parts {
@@ -232,7 +232,7 @@ func TestUploadFailureCleansUp(t *testing.T) {
 	_, err := f.Put(ctx, bytes.NewReader(data), uploadSrc("file", int64(len(data)), time.Now()))
 	require.Error(t, err)
 	require.Len(t, fake.messages(), 1, "only the genesis message remains")
-	pending, err := f.s.idx.PendingDeletes(ctx, 100)
+	pending, err := f.s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 	_, err = f.NewObject(ctx, "file")
@@ -288,7 +288,7 @@ func TestUploadCancelNoCompletion(t *testing.T) {
 		require.False(t, rec.IsLast(), "the completion record must not be sent")
 	}
 	require.Len(t, fake.messages(), 1, "the canceled upload is cleaned up")
-	pending, err := f.s.idx.PendingDeletes(t.Context(), 100)
+	pending, err := f.s.ix().PendingDeletes(t.Context(), 100)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 	require.Eventually(t, func() bool {
@@ -305,7 +305,7 @@ func TestUploadSizeMismatch(t *testing.T) {
 	_, err := f.Put(ctx, bytes.NewReader(uploadTestData(99)), uploadSrc("file", 100, time.Now()))
 	require.Error(t, err)
 	require.Len(t, fake.messages(), 1)
-	pending, err := f.s.idx.PendingDeletes(ctx, 100)
+	pending, err := f.s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 }
@@ -323,7 +323,7 @@ func TestUpdateAtomic(t *testing.T) {
 	oldObj, err := f.Put(ctx, bytes.NewReader(oldData), uploadSrc("file", int64(len(oldData)), time.Now()))
 	require.NoError(t, err)
 	oldID := oldObj.(*Object).ID()
-	oldParts, err := f.s.idx.Parts(ctx, oldID)
+	oldParts, err := f.s.ix().Parts(ctx, oldID)
 	require.NoError(t, err)
 	require.NotEmpty(t, oldParts)
 
@@ -350,7 +350,7 @@ func TestUpdateAtomic(t *testing.T) {
 	for _, part := range oldParts {
 		require.NotContains(t, fake.msgs, part.MsgID, "the old part messages are deleted")
 	}
-	pending, err := f.s.idx.PendingDeletes(ctx, 100)
+	pending, err := f.s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 }
@@ -454,7 +454,7 @@ func TestVerifyUploads(t *testing.T) {
 			if tc.corrupt {
 				require.Error(t, err)
 				require.Len(t, fake.messages(), 1, "only the genesis message remains")
-				pending, pendingErr := f.s.idx.PendingDeletes(ctx, 100)
+				pending, pendingErr := f.s.ix().PendingDeletes(ctx, 100)
 				require.NoError(t, pendingErr)
 				require.Empty(t, pending)
 				return
@@ -554,7 +554,7 @@ func TestFailedUploadDoesNotResurrect(t *testing.T) {
 
 			reopened := testStore(t, ctx, &opt, api)
 			require.NoError(t, reopened.open(ctx))
-			_, err = reopened.idx.Lookup(ctx, "file")
+			_, err = reopened.ix().Lookup(ctx, "file")
 			require.ErrorIs(t, err, index.ErrNotFound)
 		})
 	}
@@ -574,7 +574,7 @@ func TestUpdateDeleteFailureStillSucceeds(t *testing.T) {
 	oldData := uploadTestData(1<<20 + 100)
 	obj, err := f.Put(ctx, bytes.NewReader(oldData), uploadSrc("file", int64(len(oldData)), time.Now()))
 	require.NoError(t, err)
-	oldParts, err := f.s.idx.Parts(ctx, obj.(*Object).ID())
+	oldParts, err := f.s.ix().Parts(ctx, obj.(*Object).ID())
 	require.NoError(t, err)
 	require.NotEmpty(t, oldParts)
 
@@ -582,7 +582,7 @@ func TestUpdateDeleteFailureStillSucceeds(t *testing.T) {
 	newData := uploadTestData(1<<20 + 200)
 	require.NoError(t, obj.Update(ctx, bytes.NewReader(newData), uploadSrc("file", int64(len(newData)), time.Now())))
 	require.Equal(t, newData, objectBytes(t, ctx, fake, f, "file"))
-	pending, err := f.s.idx.PendingDeletes(ctx, 100)
+	pending, err := f.s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.NotEmpty(t, pending, "the old parts must stay queued after a failed delete")
 }

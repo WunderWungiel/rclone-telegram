@@ -109,7 +109,7 @@ func (o *Object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 	off = max(off, 0)
 	end = max(min(end, entry.Size), off)
 
-	parts, err := o.fs.s.idx.Parts(ctx, entry.ID)
+	parts, err := o.fs.s.ix().Parts(ctx, entry.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +281,7 @@ func (s *store) refreshPart(ctx context.Context, part index.Part) (index.Part, e
 		if !ok || msg.ID != part.MsgID || msg.Doc == nil {
 			continue
 		}
-		if err := s.idx.SetFileRef(ctx, part.MsgID, msg.Doc.FileRef); err != nil {
+		if err := s.ix().SetFileRef(ctx, part.MsgID, msg.Doc.FileRef); err != nil {
 			return part, err
 		}
 		part.Doc.ID = msg.Doc.ID

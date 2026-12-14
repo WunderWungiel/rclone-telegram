@@ -5,6 +5,7 @@ import (
 	"crypto/sha1"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func TestRebuildCommand(t *testing.T) {
 	ctx := t.Context()
 	f, fake := newOpsFs(t)
 	runRandomOps(t, f)
-	before := opsTree(t, f.s.idx)
+	before := opsTree(t, f.s.ix())
 
 	out, err := f.Command(ctx, "rebuild", nil, nil)
 	require.NoError(t, err)
@@ -29,7 +30,7 @@ func TestRebuildCommand(t *testing.T) {
 	require.Positive(t, stats["files"])
 	require.NotContains(t, stats, "error")
 
-	require.Equal(t, before, opsTree(t, f.s.idx))
+	require.Equal(t, before, opsTree(t, f.s.ix()))
 	matches, err := filepath.Glob(f.s.dbPath + ".pre-rebuild-*")
 	require.NoError(t, err)
 	require.Len(t, matches, 1)
@@ -39,6 +40,42 @@ func TestRebuildCommand(t *testing.T) {
 	defer func() { require.NoError(t, old.Close()) }()
 	require.NotEmpty(t, opsTree(t, old))
 	require.Positive(t, fake.callCount(mGetHistory))
+}
+
+func TestRebuildConcurrentReadersNoRace(t *testing.T) {
+	ctx := t.Context()
+	f, _ := newOpsFs(t)
+	runRandomOps(t, f)
+	before := opsTree(t, f.s.ix())
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				// A read that lands inside the swap window may fail
+				// cleanly; it must not race the swap itself.
+				_, _ = f.List(ctx, "")
+			}
+		}()
+	}
+
+	out, err := f.Command(ctx, "rebuild", nil, nil)
+	close(stop)
+	wg.Wait()
+
+	require.NoError(t, err)
+	stats, ok := out.(map[string]int)
+	require.True(t, ok, "rebuild returns a map of counts: %T", out)
+	require.Positive(t, stats["files"])
+	require.Equal(t, before, opsTree(t, f.s.ix()))
 }
 
 // postCommandsPart posts one part record with its document and returns the

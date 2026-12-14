@@ -69,10 +69,10 @@ func TestCopyRefreshAndOverwrite(t *testing.T) {
 	ctx := t.Context()
 	data := uploadTestData(5000)
 	src := putOpsFile(t, f, "source", data, time.Now())
-	parts, err := f.s.idx.Parts(ctx, src.(*Object).ID())
+	parts, err := f.s.ix().Parts(ctx, src.(*Object).ID())
 	require.NoError(t, err)
 	dst := putOpsFile(t, f, "copy", []byte("old"), time.Now())
-	oldParts, err := f.s.idx.Parts(ctx, dst.(*Object).ID())
+	oldParts, err := f.s.ix().Parts(ctx, dst.(*Object).ID())
 	require.NoError(t, err)
 	before := fake.callCount(mGetMessages)
 	fake.mu.Lock()
@@ -81,7 +81,7 @@ func TestCopyRefreshAndOverwrite(t *testing.T) {
 	dst, err = f.Copy(ctx, src, "copy")
 	require.NoError(t, err)
 	require.Equal(t, before+1, fake.callCount(mGetMessages))
-	refreshed, err := f.s.idx.Parts(ctx, src.(*Object).ID())
+	refreshed, err := f.s.ix().Parts(ctx, src.(*Object).ID())
 	require.NoError(t, err)
 	require.NotEqual(t, parts[0].Doc.FileRef, refreshed[0].Doc.FileRef)
 	require.Equal(t, data, readOpsFile(t, dst))
@@ -112,7 +112,7 @@ func TestMoveOverwrites(t *testing.T) {
 	data := uploadTestData(5000)
 	src := putOpsFile(t, f, "a", data, time.Now())
 	dst := putOpsFile(t, f, "b", []byte("old"), time.Now())
-	oldParts, err := f.s.idx.Parts(ctx, dst.(*Object).ID())
+	oldParts, err := f.s.ix().Parts(ctx, dst.(*Object).ID())
 	require.NoError(t, err)
 	before := fake.callCount(mSendMessage)
 	require.NotNil(t, f.Features().Move)
@@ -186,7 +186,7 @@ func TestCanceledDirMoveDoesNotReplay(t *testing.T) {
 	rebuilt := testStore(t, ctx, &rebuiltOpt, fake)
 	_, err := rebuilt.catchUp(ctx, 0)
 	require.NoError(t, err)
-	require.Equal(t, opsTree(t, f.s.idx), opsTree(t, rebuilt.idx))
+	require.Equal(t, opsTree(t, f.s.ix()), opsTree(t, rebuilt.ix()))
 }
 
 func TestPurgeDeletesEverything(t *testing.T) {
@@ -202,7 +202,7 @@ func TestPurgeDeletesEverything(t *testing.T) {
 	_, err := f.List(ctx, "dir")
 	require.ErrorIs(t, err, fs.ErrorDirNotFound)
 	require.Len(t, fake.messages(), 2) // genesis and keep
-	pending, err := f.s.idx.PendingDeletes(ctx, 100)
+	pending, err := f.s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 	_, err = f.NewObject(ctx, keep.Remote())
@@ -226,7 +226,7 @@ func TestPurgeRetriesQueuedDeletes(t *testing.T) {
 
 	require.Equal(t, fs.ErrorDirNotFound, f.Purge(ctx, "dir"))
 	require.Len(t, fake.messages(), 1)
-	pending, err := f.s.idx.PendingDeletes(ctx, 100)
+	pending, err := f.s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, pending)
 }
@@ -287,7 +287,7 @@ func TestSetModTimeSurvivesRebuild(t *testing.T) {
 	rebuilt := testStore(t, ctx, &opt, fake)
 	_, err := rebuilt.catchUp(ctx, 0)
 	require.NoError(t, err)
-	entry, err := rebuilt.idx.Lookup(ctx, "file")
+	entry, err := rebuilt.ix().Lookup(ctx, "file")
 	require.NoError(t, err)
 	require.Equal(t, want.UnixNano(), entry.ModTime)
 	require.NoError(t, obj.Remove(ctx))
@@ -385,7 +385,7 @@ func TestRebuildEqualsLive(t *testing.T) {
 	rebuilt := testStore(t, t.Context(), &opt, fake)
 	_, err := rebuilt.catchUp(t.Context(), 0)
 	require.NoError(t, err)
-	require.Equal(t, opsTree(t, f.s.idx), opsTree(t, rebuilt.idx))
+	require.Equal(t, opsTree(t, f.s.ix()), opsTree(t, rebuilt.ix()))
 }
 
 func TestRebuildDirMovedOutOfDeletedParent(t *testing.T) {
@@ -400,5 +400,5 @@ func TestRebuildDirMovedOutOfDeletedParent(t *testing.T) {
 	rebuilt := testStore(t, ctx, &opt, fake)
 	_, err := rebuilt.catchUp(ctx, 0)
 	require.NoError(t, err)
-	require.Equal(t, opsTree(t, f.s.idx), opsTree(t, rebuilt.idx))
+	require.Equal(t, opsTree(t, f.s.ix()), opsTree(t, rebuilt.ix()))
 }

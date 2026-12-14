@@ -247,7 +247,7 @@ func (f *Fs) indexPath(remote string) string {
 }
 
 func (f *Fs) lookup(ctx context.Context, remote string) (index.Entry, error) {
-	return f.s.idx.Lookup(ctx, f.indexPath(remote))
+	return f.s.ix().Lookup(ctx, f.indexPath(remote))
 }
 
 func (f *Fs) lookupDir(ctx context.Context, dir string) (index.Entry, error) {
@@ -275,7 +275,7 @@ func (f *Fs) List(ctx context.Context, dir string) (fs.DirEntries, error) {
 	if err != nil {
 		return nil, err
 	}
-	children, err := f.s.idx.Children(ctx, entry.ID)
+	children, err := f.s.ix().Children(ctx, entry.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -294,7 +294,7 @@ func (f *Fs) ListR(ctx context.Context, dir string, callback fs.ListRCallback) e
 		return err
 	}
 	entries := list.NewHelper(callback)
-	err = f.s.idx.Walk(ctx, entry.ID, func(rel string, entry index.Entry) error {
+	err = f.s.ix().Walk(ctx, entry.ID, func(rel string, entry index.Entry) error {
 		remote := path.Join(dir, f.opt.Enc.ToStandardPath(rel))
 		return entries.Add(f.dirEntry(remote, entry))
 	})
@@ -383,7 +383,7 @@ func (s *store) mkdirLocked(ctx context.Context, m *mutation, encoded string) er
 	}
 	parent := record.RootID
 	for name := range strings.SplitSeq(encoded, "/") {
-		entry, err := s.idx.Child(ctx, parent, name)
+		entry, err := s.ix().Child(ctx, parent, name)
 		if err == nil {
 			if entry.Kind != string(record.KindDir) {
 				return fs.ErrorIsFile
@@ -434,12 +434,12 @@ func (s *store) mutationTarget(ctx context.Context, m *mutation, encoded string)
 	if err := s.mkdirLocked(ctx, m, parent); err != nil {
 		return index.Entry{}, "", err
 	}
-	entry, err := s.idx.Lookup(ctx, parent)
+	entry, err := s.ix().Lookup(ctx, parent)
 	return entry, name, err
 }
 
 func (s *store) checkFileTarget(ctx context.Context, parent, name string) error {
-	entry, err := s.idx.Child(ctx, parent, name)
+	entry, err := s.ix().Child(ctx, parent, name)
 	if errors.Is(err, index.ErrNotFound) {
 		return nil
 	}
@@ -521,7 +521,7 @@ func (f *Fs) Copy(ctx context.Context, src fs.Object, remote string) (fs.Object,
 }
 
 func (s *store) copyParts(ctx context.Context, m *mutation, fid string, src index.Entry, parent, name string) (effect index.Effect, err error) {
-	parts, err := s.idx.Parts(ctx, src.ID)
+	parts, err := s.ix().Parts(ctx, src.ID)
 	if err != nil {
 		return index.Effect{}, err
 	}
@@ -638,7 +638,7 @@ func (f *Fs) DirMove(ctx context.Context, src fs.Fs, srcRemote, dstRemote string
 	defer s.dirMu.Unlock()
 
 	dst := f.indexPath(dstRemote)
-	if _, err := s.idx.Lookup(ctx, dst); !errors.Is(err, index.ErrNotFound) {
+	if _, err := s.ix().Lookup(ctx, dst); !errors.Is(err, index.ErrNotFound) {
 		if err == nil {
 			return fs.ErrorDirExists
 		}
@@ -676,7 +676,7 @@ func (f *Fs) Purge(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.idx.RemoveSubtree(ctx, entry.ID); err != nil {
+	if err := s.ix().RemoveSubtree(ctx, entry.ID); err != nil {
 		return err
 	}
 	return s.flushDeletes(ctx)
@@ -684,7 +684,7 @@ func (f *Fs) Purge(ctx context.Context, dir string) error {
 
 // About reports the bytes and object count recorded in the index.
 func (f *Fs) About(ctx context.Context) (*fs.Usage, error) {
-	used, objects, err := f.s.idx.Usage(ctx)
+	used, objects, err := f.s.ix().Usage(ctx)
 	if err != nil {
 		return nil, err
 	}
