@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotd/contrib/middleware/floodwait"
 	"github.com/gotd/contrib/middleware/ratelimit"
+	"github.com/gotd/td/bin"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
@@ -48,11 +49,20 @@ var errConnClosed = errors.New("telegram: connection closed")
 
 // newMiddlewares returns the middleware chain of the client, in order:
 // the flood waiter (which must be Run around the client), then the rate
-// limiter.
+// limiter and the debug log of RPC attempts.
 func newMiddlewares(opt *Options, onWait func(context.Context, floodwait.FloodWait)) (*floodwait.Waiter, []telegram.Middleware) {
 	waiter := floodwait.NewWaiter().WithMaxWait(time.Duration(opt.FloodWaitMax)).WithCallback(onWait)
 	limiter := ratelimit.New(rate.Every(defaultRateInterval), defaultRateBurst)
-	return waiter, []telegram.Middleware{waiter, limiter}
+	logRPC := telegram.MiddlewareFunc(func(next tg.Invoker) telegram.InvokeFunc {
+		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+			// Requests may contain credentials or file data. Log only the method.
+			if method, ok := input.(interface{ TypeName() string }); ok {
+				fs.Debugf(nil, "telegram: RPC %s", method.TypeName())
+			}
+			return next.Invoke(ctx, input, output)
+		}
+	})
+	return waiter, []telegram.Middleware{waiter, limiter, logRPC}
 }
 
 // mapperSession stores gotd's session in the remote's config, base64

@@ -1,5 +1,387 @@
 # Telegram
 
+Use a dedicated account. Telegram monitors third-party API usage and can
+throttle or ban the account. Its flood limits vary by method (D10,
+D13). Account inactivity can also lead to deletion, including loss of
+the channel (D14). Telegram is not a backup provider. Follow the 3-2-1
+rule by keeping three copies on two types of media, with one off-site. Ensure
+you can restore independently of Telegram. [Telegram API guidance](https://core.telegram.org/api/obtaining_api_id)
+
+## Configure a remote
+
+1. Sign in at [my.telegram.org](https://my.telegram.org/), open **API
+   development tools**, and create an application to get your own
+   `api_id` and `api_hash`.
+2. Run `./rclone config`, create a remote such as `mytelegram`, and
+   select storage type `telegram`. Enter the ID, hash, and account
+   phone number with country code. Enter Telegram's login code and, if
+   prompted, your two-step verification password. rclone keeps the login
+   session in the config file. The two-step password is used for login
+   only. Protect the config file as an account credential.
+3. Create a new private channel when prompted. To reuse an existing
+   store, give the channel ID of a channel you created with this
+   backend. It must still contain the backend's genesis record
+   (`TestOpenRejectsNoGenesis`). Keep message auto-delete off
+   (`TestOpenRejectsAutoDelete`).
+4. If prompted, raise the account inactivity period to 730 days (D14).
+   This is account-wide. The channel's message auto-delete setting is
+   separate.
+5. Check the connection with `./rclone lsd mytelegram:`. If Telegram
+   revokes the session, use `./rclone config reconnect mytelegram:`,
+   agree to log in again and repeat the authentication prompts. Reconnect
+   retains the configured channel (`TestWizardReconnectSkipsChannel`).
+
+## Index and single writer
+
+By default, the database is
+`telegram/<remote-name>-<channel-id>.db` under the directory containing
+`rclone.conf`. Run `rclone config paths` to locate the config. Use
+`db_path` or `--telegram-db-path` to choose another location. Keep the
+database directory writable for SQLite's WAL and the local backups.
+
+Use one writing rclone process per channel at a time. This includes
+`serve restic`, writable mounts, maintenance jobs and CLI writes.
+Concurrent operations inside one process share its store
+(`TestStoreShared`). The coordination is process-local, so stop the
+writer before running a separate backend repair or starting a replacement
+process. Never edit or delete backend messages through a Telegram client.
+Missing messages can make the corresponding files unreadable (D9).
+
+Persist both the config directory and the index directory in Docker.
+A writable bind mount of the entire config directory also persists the
+default index path. Persist an explicit `db_path` on its own writable
+volume if it lives elsewhere. Without a persisted index, each new
+container must rescan the channel before the first listing
+(`TestNewFsFreshIndexCatchesUpBeforeList`, D10).
+
+## Recover and check the index
+
+```console
+./rclone backend backup-db mytelegram: /secure/path/telegram-index.db
+./rclone backend fsck mytelegram: -o verify
+./rclone backend rebuild mytelegram:
+```
+
+- **backup-db** writes a consistent SQLite snapshot. Automatic backups run
+  after writes at the configured interval and on graceful shutdown,
+  rotating `<db>.bak` and `<db>.bak.1` (`TestBackupDBCommand`,
+  `TestAutoBackupRotates`). These files back up the index. The file
+  contents still live in the channel.
+- **fsck** reports SQLite integrity, unbound entities, incomplete uploads
+  and pending deletes. With `-o verify` it also reports missing Telegram
+  messages. Check the JSON even if the command exits successfully. A
+   clean report has `integrity: "ok"`, `pending: 0` and no missing,
+   unbound or incomplete entries. The remote portion of this check
+   confirms message existence (D9). `-o fix` removes unbound and incomplete
+  entries and drops affected entries or subtrees when their messages
+  are missing. Run it only when you intend to discard those entries
+  (`TestFsckFindsAndFixes`).
+- **rebuild** moves the database to `<db>.pre-rebuild-<unix>`, replays
+  the channel into a new database and prints counts. If the DB is
+  absent, the next access automatically replays the channel before
+  serving requests. Expect roughly an hour per 100,000 messages in the
+  flood-limited probe, with progress every 10,000 (D10). Rebuild
+  reconstructs the files still represented in the channel
+  (`TestRebuildCommand`).
+
+Files become visible when all parts and a completion record are present.
+After a crash, startup replays unapplied records and deletes unfinished
+uploads whose newest part is older than `orphan_age` (24 hours by
+default). A younger incomplete upload can appear in the fsck report
+without appearing in file listings (`TestCrashBetweenSendAndApply`,
+`TestCatchUpDeletesStaleIncomplete`).
+
+## Using restic and Backrest
+
+Build and install the custom binary on the machine that runs restic.
+The `rclone:` repository backend starts `rclone serve restic --stdio`
+for each restic command. Use `--pack-size 128` or `RESTIC_PACK_SIZE=128`
+to target 128 MiB packs and reduce the number of channel messages and
+the work of a full replay (D10). Allow temporary
+disk space for the pack target multiplied by the number of restic
+backend connections plus one. [restic pack size guide](https://restic.readthedocs.io/en/stable/047_tuning_parameters.html#pack-size)
+
+```sh
+export RESTIC_REPOSITORY=rclone:mytelegram:restic
+export RESTIC_PASSWORD_FILE=/secure/path/restic-password
+export RESTIC_PACK_SIZE=128
+
+restic -o rclone.program=/usr/local/bin/rclone-telegram init
+restic -o rclone.program=/usr/local/bin/rclone-telegram backup /path/to/data
+restic -o rclone.program=/usr/local/bin/rclone-telegram check --read-data
+```
+
+In Backrest, add a repository with URI `rclone:mytelegram:restic`,
+set the repository password, add the repository flag
+`-o rclone.program=/usr/local/bin/rclone-telegram`, and set the
+repository environment variable `RESTIC_PACK_SIZE=128`. Point the
+backup plan at the new repository and serialize jobs that use the same
+Telegram channel. [Backrest repository setup](https://garethgeorge.github.io/backrest/introduction/getting-started)
+
+For a Backrest container running with rclone's config under
+`/root/.config/rclone`, add these volumes to your Compose service and
+run `docker compose exec backrest rclone-telegram config` to set up
+the remote inside the container.
+
+```yaml
+volumes:
+  - ./rclone-telegram:/usr/local/bin/rclone-telegram:ro
+  - ./rclone-config:/root/.config/rclone
+```
+
+Use the [trial harness](restic-trial.md) with the throwaway remote to
+exercise backup, prune, data verification, crash recovery and restore.
+
+## Limits and behaviour
+
+| Decision | Backend behaviour |
+| --- | --- |
+| D1 | Files larger than `chunk_size` use multiple documents. The part size is capped by the account's limit, 2000 MiB for the probed free account. The 1024-character default caption budget also limits escaped filenames. An oversized record returns `fs.ErrorFileNameTooLong`. |
+| D2 | The backend defaults to four in-flight upload pieces. The current build sends these over the main connection. The pooled-connection figures below are probe measurements. |
+| D3 | The default is four concurrent download spans per file. File reads use the document's DC. |
+| D4 | A rejected cached file reference is refreshed from its message once per read attempt, then reused. |
+| D5 | Empty files use a text record. |
+| D6 | Retries use the original random ID to reconcile an ambiguous send and avoid duplicates. |
+| D7 | Retries reuse the uploaded part when Telegram still has it. If Telegram no longer accepts the part, the upload fails so the operation can be retried (`TestFailedUploadDoesNotResurrect` covers failed-upload cleanup). |
+| D8 | Server-side copy posts new records referencing the existing documents. |
+| D9 | Index removal is committed before the Telegram messages are deleted in batches of 100. Repeating a delete is safe. |
+| D10 | Catch-up and rebuild page through history in ascending order, including across message-ID gaps. |
+| D11 | Unknown-length streams upload incrementally in 512 KiB pieces. Streams up to 10 MiB use the small-upload path. |
+| D12 | Optional upload verification compares SHA-256 blocks before the file is made visible. It costs approximately one extra RPC per MiB. |
+| D13 | The rate limiter defaults to 50 RPCs/s with burst 32. The shared waiter observes Telegram's per-method flood waits. Waits longer than `flood_wait_max` surface as retry-after errors. |
+| D14 | The wizard offers an account inactivity period of 730 days. |
+| D15 | Ranged reads use aligned requests that stay within 1 MiB boundaries. |
+
+## Development and testing
+
+```console
+CGO_ENABLED=0 go build -o rclone .
+go vet ./...
+go test -race ./...
+```
+
+Unit tests use an in-memory Telegram fake. Live tests are opt-in and
+change data in the dedicated `TestTelegram:` remote. Run them outside
+CI, with no other writer active.
+
+```console
+go test ./backend/telegram -remote TestTelegram: -v -timeout 120m
+go run github.com/rclone/rclone/fstest/test_all -backends telegram
+```
+
+The Task 12 live run reported 239 passing integration checks, a passing
+`test_all` run, and a 100 MiB writable mount copy, rename, readback
+with matching MD5 and removal. Its final `fsck -o verify` reported SQLite integrity
+OK with zero pending deletes and no missing messages.
+
+## Options
+
+The following option text comes from `./rclone help backend telegram`.
+
+#### Standard options
+
+Here are the Standard options specific to telegram (Telegram (files stored in a private channel)).
+
+##### --telegram-api-id
+
+Telegram API id.
+
+Get one at https://my.telegram.org/apps.
+
+Properties:
+
+- Config:      api_id
+- Env Var:     RCLONE_TELEGRAM_API_ID
+- Type:        int
+- Default:     0
+
+##### --telegram-api-hash
+
+Telegram API hash.
+
+Get one at https://my.telegram.org/apps.
+
+Properties:
+
+- Config:      api_hash
+- Env Var:     RCLONE_TELEGRAM_API_HASH
+- Type:        string
+- Required:    false
+
+##### --telegram-phone
+
+Phone number of the Telegram account, with country code.
+
+Properties:
+
+- Config:      phone
+- Env Var:     RCLONE_TELEGRAM_PHONE
+- Type:        string
+- Required:    false
+
+##### --telegram-channel-id
+
+Id of the channel that holds the files.
+
+Set by rclone config.
+
+Properties:
+
+- Config:      channel_id
+- Env Var:     RCLONE_TELEGRAM_CHANNEL_ID
+- Type:        int64
+- Default:     0
+
+#### Advanced options
+
+Here are the Advanced options specific to telegram (Telegram (files stored in a private channel)).
+
+##### --telegram-session
+
+Login session.
+
+Set automatically by rclone config.
+
+Properties:
+
+- Config:      session
+- Env Var:     RCLONE_TELEGRAM_SESSION
+- Type:        string
+- Required:    false
+
+##### --telegram-channel-access-hash
+
+Access hash of the channel.
+
+Set automatically by rclone config.
+
+Properties:
+
+- Config:      channel_access_hash
+- Env Var:     RCLONE_TELEGRAM_CHANNEL_ACCESS_HASH
+- Type:        int64
+- Default:     0
+
+##### --telegram-db-path
+
+Path of the local index database.
+
+Leave empty to store it in the telegram subdirectory next to the rclone config file.
+
+Properties:
+
+- Config:      db_path
+- Env Var:     RCLONE_TELEGRAM_DB_PATH
+- Type:        string
+- Required:    false
+
+##### --telegram-chunk-size
+
+Size of one part of a file.
+
+Files larger than this are split into parts.
+
+Properties:
+
+- Config:      chunk_size
+- Env Var:     RCLONE_TELEGRAM_CHUNK_SIZE
+- Type:        SizeSuffix
+- Default:     1Gi
+
+##### --telegram-upload-concurrency
+
+Number of upload pieces sent in parallel.
+
+Properties:
+
+- Config:      upload_concurrency
+- Env Var:     RCLONE_TELEGRAM_UPLOAD_CONCURRENCY
+- Type:        int
+- Default:     4
+
+##### --telegram-download-concurrency
+
+Number of parts downloaded in parallel per file.
+
+Properties:
+
+- Config:      download_concurrency
+- Env Var:     RCLONE_TELEGRAM_DOWNLOAD_CONCURRENCY
+- Type:        int
+- Default:     4
+
+##### --telegram-verify-uploads
+
+Verify each uploaded part against Telegram's SHA-256 hashes.
+
+This costs one upload.getFileHashes call per MiB uploaded.
+
+Properties:
+
+- Config:      verify_uploads
+- Env Var:     RCLONE_TELEGRAM_VERIFY_UPLOADS
+- Type:        bool
+- Default:     false
+
+##### --telegram-flood-wait-max
+
+Longest Telegram flood wait to sit out.
+
+A longer wait fails the operation with a retry-after error.
+
+Properties:
+
+- Config:      flood_wait_max
+- Env Var:     RCLONE_TELEGRAM_FLOOD_WAIT_MAX
+- Type:        Duration
+- Default:     10m0s
+
+##### --telegram-orphan-age
+
+Age after which parts of an unfinished upload are deleted.
+
+Properties:
+
+- Config:      orphan_age
+- Env Var:     RCLONE_TELEGRAM_ORPHAN_AGE
+- Type:        Duration
+- Default:     1d
+
+##### --telegram-db-backup-interval
+
+How often to back up the index database to `<db>.bak` next to it.
+
+Properties:
+
+- Config:      db_backup_interval
+- Env Var:     RCLONE_TELEGRAM_DB_BACKUP_INTERVAL
+- Type:        Duration
+- Default:     1h0m0s
+
+##### --telegram-encoding
+
+The encoding for the backend.
+
+See the [encoding section in the overview](/overview/#encoding) for more info.
+
+Properties:
+
+- Config:      encoding
+- Env Var:     RCLONE_TELEGRAM_ENCODING
+- Type:        Encoding
+- Default:     Slash,InvalidUtf8,Dot
+
+##### --telegram-description
+
+Description of the remote.
+
+Properties:
+
+- Config:      description
+- Env Var:     RCLONE_TELEGRAM_DESCRIPTION
+- Type:        string
+- Required:    false
+
 ## API notes
 
 These notes record how Telegram's API really behaves, as measured by

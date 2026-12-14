@@ -499,7 +499,11 @@ func (s *store) open(ctx context.Context) error {
 	if syncedAt == "" {
 		from = 0
 	}
-	_, err = s.catchUpLocked(ctx, from)
+	start := time.Now()
+	stats, err := s.catchUpLocked(ctx, from)
+	if from == 0 && err == nil {
+		fs.Infof(s.name, "telegram: rebuilt index from %d messages in %d ms", stats.Messages, time.Since(start).Milliseconds())
+	}
 	return err
 }
 

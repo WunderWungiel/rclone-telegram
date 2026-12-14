@@ -107,7 +107,7 @@ entities and the entities whose messages are missing.`,
 			Advanced: true,
 		}, {
 			Name:     "db_path",
-			Help:     "Path of the local index database.\n\nLeave empty to use the default location in the rclone cache directory.",
+			Help:     "Path of the local index database.\n\nLeave empty to store it in the telegram subdirectory next to the rclone config file.",
 			Default:  "",
 			Advanced: true,
 		}, {
