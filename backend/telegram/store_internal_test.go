@@ -25,7 +25,7 @@ func storeOptions(t *testing.T) Options {
 	}
 }
 
-func testStore(t *testing.T, ctx context.Context, opt *Options, api tgAPI) *store {
+func testStore(ctx context.Context, t *testing.T, opt *Options, api tgAPI) *store {
 	t.Helper()
 	s, err := newStoreWith(ctx, "test", opt, api, opt.DBPath)
 	require.NoError(t, err)
@@ -62,7 +62,7 @@ func TestCheckpointRespectsInFlight(t *testing.T) {
 	for range 3 {
 		postStoreText(t, fake, "plain")
 	}
-	s := testStore(t, ctx, &opt, fake)
+	s := testStore(ctx, t, &opt, fake)
 	require.NoError(t, s.open(ctx))
 
 	m := s.begin()
@@ -113,7 +113,7 @@ func TestCrashBetweenSendAndApply(t *testing.T) {
 	require.ErrorIs(t, err, index.ErrNotFound)
 	require.NoError(t, s.ix().Close()) // Simulate exit without store checkpointing.
 
-	resumed := testStore(t, ctx, &opt, fake)
+	resumed := testStore(ctx, t, &opt, fake)
 	require.NoError(t, resumed.open(ctx))
 	entry, err := resumed.ix().Lookup(ctx, "dir/file")
 	require.NoError(t, err)
@@ -122,7 +122,7 @@ func TestCrashBetweenSendAndApply(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 4, checkpoint)
 	historyCalls := fake.calls[mGetHistory]
-	again := testStore(t, ctx, &opt, fake)
+	again := testStore(ctx, t, &opt, fake)
 	require.NoError(t, again.open(ctx))
 	require.Equal(t, historyCalls+1, fake.calls[mGetHistory]) // An empty page ends the scan.
 }
@@ -132,7 +132,7 @@ func TestCatchUpDeletesStaleIncomplete(t *testing.T) {
 	opt := storeOptions(t)
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	s := testStore(t, ctx, &opt, fake)
+	s := testStore(ctx, t, &opt, fake)
 	m := s.begin()
 	fake.now = func() time.Time { return time.Now().Add(-48 * time.Hour) }
 	stale, err := s.send(ctx, m, record.Record{K: record.KindPart, ID: record.NewID(), PartSize: 1}, storeMedia(t, fake))
@@ -154,7 +154,7 @@ func TestCatchUpSkipsNonRecords(t *testing.T) {
 	opt := storeOptions(t)
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	s := testStore(t, ctx, &opt, fake)
+	s := testStore(ctx, t, &opt, fake)
 	require.NoError(t, s.open(ctx))
 	postStoreText(t, fake, "plain text")
 	stats, err := s.catchUp(ctx, 2)
@@ -168,7 +168,7 @@ func TestDeleteOrderIndexFirst(t *testing.T) {
 	opt := storeOptions(t)
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	s := testStore(t, ctx, &opt, fake)
+	s := testStore(ctx, t, &opt, fake)
 	require.NoError(t, s.open(ctx))
 	dir := storeDir("dir")
 	m := s.begin()
@@ -198,7 +198,7 @@ func TestOpenRejectsAutoDelete(t *testing.T) {
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
 	fake.info.TTLPeriod = 86400
-	s := testStore(t, t.Context(), &opt, fake)
+	s := testStore(t.Context(), t, &opt, fake)
 	err := s.open(t.Context())
 	require.ErrorIs(t, err, ErrChannel)
 	require.ErrorContains(t, err, "auto-delete is on")
@@ -209,7 +209,7 @@ func TestOpenRejectsNoGenesis(t *testing.T) {
 	opt := storeOptions(t)
 	fake := newFakeTG(t)
 	postStoreText(t, fake, "plain text")
-	s := testStore(t, t.Context(), &opt, fake)
+	s := testStore(t.Context(), t, &opt, fake)
 	err := s.open(t.Context())
 	require.ErrorIs(t, err, ErrChannel)
 	require.True(t, fserrors.IsFatalError(err))
@@ -239,7 +239,7 @@ func TestCheckpointKeepsUnappliedSendForReplay(t *testing.T) {
 	opt := storeOptions(t)
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	s := testStore(t, ctx, &opt, fake)
+	s := testStore(ctx, t, &opt, fake)
 	require.NoError(t, s.open(ctx))
 
 	m := s.begin()
@@ -254,14 +254,14 @@ func TestCheckpointKeepsUnappliedSendForReplay(t *testing.T) {
 	s.end(m)
 	require.NoError(t, s.close())
 
-	reopened := testStore(t, ctx, &opt, fake)
+	reopened := testStore(ctx, t, &opt, fake)
 	// Closing after startup fails must preserve the replay floor from disk.
 	fake.info.TTLPeriod = 86400
 	require.ErrorIs(t, reopened.open(ctx), ErrChannel)
 	require.NoError(t, reopened.close())
 
 	fake.info.TTLPeriod = 0
-	reopened = testStore(t, ctx, &opt, fake)
+	reopened = testStore(ctx, t, &opt, fake)
 	require.NoError(t, reopened.open(ctx))
 	_, err = reopened.ix().Lookup(ctx, "unapplied")
 	require.NoError(t, err)
@@ -281,7 +281,7 @@ func TestCatchUpPagesAcrossGaps(t *testing.T) {
 	for i := 3; i <= 249; i += 3 {
 		delete(fake.msgs, i)
 	}
-	s := testStore(t, ctx, &opt, fake)
+	s := testStore(ctx, t, &opt, fake)
 	stats, err := s.catchUp(ctx, 0)
 	require.NoError(t, err)
 	require.Equal(t, CatchUpStats{Messages: 168, Applied: 1, NonRecords: 167}, stats)
@@ -293,7 +293,7 @@ func TestRemoveEntitiesRetriesQueuedDeletion(t *testing.T) {
 	opt := storeOptions(t)
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	s := testStore(t, ctx, &opt, fake)
+	s := testStore(ctx, t, &opt, fake)
 	require.NoError(t, s.open(ctx))
 
 	dir := storeDir("dir")

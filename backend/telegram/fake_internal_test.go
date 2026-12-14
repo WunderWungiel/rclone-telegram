@@ -642,17 +642,6 @@ func (f *fakeTG) docRef(id int) []byte {
 	return f.fileRef(m.doc)
 }
 
-// setDate changes the date of message id.
-func (f *fakeTG) setDate(id int, date time.Time) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if m := f.msgs[id]; m != nil {
-		m.date = int(date.Unix())
-	} else {
-		f.t.Fatalf("fake: no message %d", id)
-	}
-}
-
 // callCount returns how many times method was called.
 func (f *fakeTG) callCount(method string) int {
 	f.mu.Lock()

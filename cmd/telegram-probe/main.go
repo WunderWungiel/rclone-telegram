@@ -581,24 +581,6 @@ func newMessage(u tg.UpdatesClass) *tg.Message {
 	return nil
 }
 
-// updateKinds lists the update types of an answer.
-func updateKinds(u tg.UpdatesClass) string {
-	var updates []tg.UpdateClass
-	switch u := u.(type) {
-	case *tg.Updates:
-		updates = u.Updates
-	case *tg.UpdatesCombined:
-		updates = u.Updates
-	default:
-		return fmt.Sprintf("%T", u)
-	}
-	var kinds []string
-	for _, upd := range updates {
-		kinds = append(kinds, upd.TypeName())
-	}
-	return strings.Join(kinds, ",")
-}
-
 func documentOf(m *tg.Message) *tg.Document {
 	if m == nil {
 		return nil

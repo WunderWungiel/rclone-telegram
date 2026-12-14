@@ -37,7 +37,7 @@ func uploadSrc(remote string, size int64, modTime time.Time) fs.ObjectInfo {
 }
 
 // objectBytes returns the content that the index and the fake hold for remote.
-func objectBytes(t *testing.T, ctx context.Context, fake *fakeTG, f *Fs, remote string) []byte {
+func objectBytes(ctx context.Context, t *testing.T, fake *fakeTG, f *Fs, remote string) []byte {
 	t.Helper()
 	obj, err := f.NewObject(ctx, remote)
 	require.NoError(t, err)
@@ -101,7 +101,7 @@ func TestUploadSizes(t *testing.T) {
 			obj, err := f.Put(ctx, bytes.NewReader(data), uploadSrc("file", tc.size, modTime))
 			require.NoError(t, err)
 			require.Equal(t, tc.size, obj.Size())
-			require.Equal(t, data, objectBytes(t, ctx, fake, f, "file"))
+			require.Equal(t, data, objectBytes(ctx, t, fake, f, "file"))
 			require.Equal(t, tc.saveCalls, fake.callCount(mSaveFilePart)-saveBefore)
 			require.Equal(t, tc.bigCalls, fake.callCount(mSaveBigFilePart)-bigBefore)
 
@@ -253,7 +253,7 @@ func TestUploadPieceRetried(t *testing.T) {
 	obj, err := f.Put(ctx, bytes.NewReader(data), uploadSrc("file", int64(len(data)), time.Now()))
 	require.NoError(t, err)
 	require.Equal(t, int64(len(data)), obj.Size())
-	require.Equal(t, data, objectBytes(t, ctx, fake, f, "file"))
+	require.Equal(t, data, objectBytes(ctx, t, fake, f, "file"))
 	pieces := (len(data) + pieceSize - 1) / pieceSize
 	require.Equal(t, before+pieces+1, fake.callCount(mSaveBigFilePart))
 }
@@ -338,7 +338,7 @@ func TestUpdateAtomic(t *testing.T) {
 	obj, err := f.NewObject(ctx, "file")
 	require.NoError(t, err)
 	require.Equal(t, oldID, obj.(*Object).ID())
-	require.Equal(t, oldData, objectBytes(t, ctx, fake, f, "file"))
+	require.Equal(t, oldData, objectBytes(ctx, t, fake, f, "file"))
 
 	close(api.release)
 	waitUpload(t, done)
@@ -346,7 +346,7 @@ func TestUpdateAtomic(t *testing.T) {
 	obj, err = f.NewObject(ctx, "file")
 	require.NoError(t, err)
 	require.NotEqual(t, oldID, obj.(*Object).ID())
-	require.Equal(t, newData, objectBytes(t, ctx, fake, f, "file"))
+	require.Equal(t, newData, objectBytes(ctx, t, fake, f, "file"))
 	for _, part := range oldParts {
 		require.NotContains(t, fake.msgs, part.MsgID, "the old part messages are deleted")
 	}
@@ -407,7 +407,7 @@ func TestPutStream(t *testing.T) {
 	obj, err := f.PutStream(ctx, bytes.NewReader(data), uploadSrc("stream", -1, time.Now()))
 	require.NoError(t, err)
 	require.Equal(t, int64(len(data)), obj.Size())
-	require.Equal(t, data, objectBytes(t, ctx, fake, f, "stream"))
+	require.Equal(t, data, objectBytes(ctx, t, fake, f, "stream"))
 	parts := fakeRecords(t, fake, record.KindPart)
 	require.Len(t, parts, 3)
 	require.Equal(t, 3, parts[2].Count)
@@ -461,7 +461,7 @@ func TestVerifyUploads(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, int64(len(data)), obj.Size())
-			require.Equal(t, data, objectBytes(t, ctx, fake, f, "file"))
+			require.Equal(t, data, objectBytes(ctx, t, fake, f, "file"))
 			require.Positive(t, fake.callCount(mGetFileHashes))
 		})
 	}
@@ -472,13 +472,13 @@ func TestPutCreatesFsRoot(t *testing.T) {
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
 	opt := storeOptions(t)
-	f, err := newFsWith(ctx, "test", "t", &opt, testStore(t, ctx, &opt, fake))
+	f, err := newFsWith(ctx, "test", "t", &opt, testStore(ctx, t, &opt, fake))
 	require.NoError(t, err)
 
 	data := uploadTestData(1000)
 	_, err = f.Put(ctx, bytes.NewReader(data), uploadSrc("file", int64(len(data)), time.Now()))
 	require.NoError(t, err)
-	require.Equal(t, data, objectBytes(t, ctx, fake, f, "file"))
+	require.Equal(t, data, objectBytes(ctx, t, fake, f, "file"))
 	entries, err := f.List(ctx, "")
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
@@ -537,7 +537,7 @@ func TestFailedUploadDoesNotResurrect(t *testing.T) {
 			if tc.badSize {
 				api = &badDocSize{fakeTG: fake}
 			}
-			s := testStore(t, ctx, &opt, api)
+			s := testStore(ctx, t, &opt, api)
 			f, err := newFsWith(ctx, "test", "", &opt, s)
 			require.NoError(t, err)
 
@@ -552,7 +552,7 @@ func TestFailedUploadDoesNotResurrect(t *testing.T) {
 			require.Equal(t, maxApplied, checkpoint)
 			require.NoError(t, s.close())
 
-			reopened := testStore(t, ctx, &opt, api)
+			reopened := testStore(ctx, t, &opt, api)
 			require.NoError(t, reopened.open(ctx))
 			_, err = reopened.ix().Lookup(ctx, "file")
 			require.ErrorIs(t, err, index.ErrNotFound)
@@ -567,7 +567,7 @@ func TestUpdateDeleteFailureStillSucceeds(t *testing.T) {
 	opt.ChunkSize = 1 << 20
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	s := testStore(t, ctx, &opt, fake)
+	s := testStore(ctx, t, &opt, fake)
 	f, err := newFsWith(ctx, "test", "", &opt, s)
 	require.NoError(t, err)
 
@@ -581,7 +581,7 @@ func TestUpdateDeleteFailureStillSucceeds(t *testing.T) {
 	fake.failNext[mDeleteMessages] = []error{errFakeTransport}
 	newData := uploadTestData(1<<20 + 200)
 	require.NoError(t, obj.Update(ctx, bytes.NewReader(newData), uploadSrc("file", int64(len(newData)), time.Now())))
-	require.Equal(t, newData, objectBytes(t, ctx, fake, f, "file"))
+	require.Equal(t, newData, objectBytes(ctx, t, fake, f, "file"))
 	pending, err := f.s.ix().PendingDeletes(ctx, 100)
 	require.NoError(t, err)
 	require.NotEmpty(t, pending, "the old parts must stay queued after a failed delete")
@@ -613,7 +613,7 @@ func TestPutStreamLargeParts(t *testing.T) {
 	obj, err := f.PutStream(ctx, bytes.NewReader(data), uploadSrc("stream", -1, time.Now()))
 	require.NoError(t, err)
 	require.Equal(t, int64(len(data)), obj.Size())
-	require.Equal(t, data, objectBytes(t, ctx, fake, f, "stream"))
+	require.Equal(t, data, objectBytes(ctx, t, fake, f, "stream"))
 	parts := fakeRecords(t, fake, record.KindPart)
 	require.Len(t, parts, 2)
 	require.Equal(t, 2, parts[1].Count)
@@ -639,5 +639,5 @@ func TestPutStreamChecksNameBeforeUpload(t *testing.T) {
 	obj, err := f.PutStream(ctx, bytes.NewReader(data), uploadSrc(shortName, -1, time.Now()))
 	require.NoError(t, err)
 	require.Equal(t, int64(len(data)), obj.Size())
-	require.Equal(t, data, objectBytes(t, ctx, fake, f, shortName))
+	require.Equal(t, data, objectBytes(ctx, t, fake, f, shortName))
 }

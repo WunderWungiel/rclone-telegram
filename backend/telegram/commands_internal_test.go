@@ -48,7 +48,7 @@ func TestRebuildFlushesPendingDeletes(t *testing.T) {
 	opt := storeOptions(t)
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	s := testStore(t, ctx, &opt, fake)
+	s := testStore(ctx, t, &opt, fake)
 	f, err := newFsWith(ctx, "test", "", &opt, s)
 	require.NoError(t, err)
 

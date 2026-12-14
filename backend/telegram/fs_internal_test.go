@@ -53,7 +53,7 @@ func postFsFile(t *testing.T, fake *fakeTG, parent, name string, size int) recor
 
 func testFs(t *testing.T, opt *Options, api tgAPI, root string) *Fs {
 	t.Helper()
-	s := testStore(t, t.Context(), opt, api)
+	s := testStore(t.Context(), t, opt, api)
 	f, err := newFsWith(t.Context(), "test", root, opt, s)
 	require.NoError(t, err)
 	return f
@@ -96,7 +96,7 @@ func TestNewFsRootIsFile(t *testing.T) {
 	postStoreGenesis(t, fake)
 	dirID := postFsDir(t, fake, record.RootID, "dir")
 	postFsFile(t, fake, dirID, "file", 1)
-	s := testStore(t, t.Context(), &opt, fake)
+	s := testStore(t.Context(), t, &opt, fake)
 	f, err := newFsWith(t.Context(), "test", "dir/file", &opt, s)
 	require.ErrorIs(t, err, fs.ErrorIsFile)
 	require.Equal(t, "dir", f.Root())

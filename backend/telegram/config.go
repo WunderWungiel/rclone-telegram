@@ -60,9 +60,7 @@ type authAPI interface {
 
 // newAuthAPI opens the authAPI of a wizard run and returns it with the
 // function that closes it. Replaced in tests.
-var newAuthAPI = func(ctx context.Context, opt *Options, m configmap.Mapper) (authAPI, func(), error) {
-	return newLiveAuth(ctx, opt, m)
-}
+var newAuthAPI = newLiveAuth
 
 // wizardConns holds the authAPI of each remote being configured. The
 // login needs the same connection from SendCode to SignIn, so it lives
@@ -400,7 +398,9 @@ func newLiveAuth(ctx context.Context, opt *Options, m configmap.Mapper) (authAPI
 	}()
 	closeFn := func() {
 		cancel()
-		<-done
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			fs.Errorf(nil, "telegram: closing login connection: %v", err)
+		}
 	}
 	select {
 	case <-ready:

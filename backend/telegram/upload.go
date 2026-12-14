@@ -180,13 +180,6 @@ func entryFor(fid, parentID, name string, size, modTime int64, md5sum, sha1sum s
 	}
 }
 
-// upload stores one file. A size of zero creates an empty-file record and a
-// negative size reads until EOF.
-func (s *store) upload(ctx context.Context, parentID, name string, in io.Reader, size int64, modTime time.Time) (index.Entry, error) {
-	entry, _, err := s.uploadWith(ctx, parentID, name, in, size, modTime)
-	return entry, err
-}
-
 func (s *store) uploadWith(ctx context.Context, parentID, name string, in io.Reader, size int64, modTime time.Time) (entry index.Entry, effect index.Effect, err error) {
 	switch {
 	case size == 0:

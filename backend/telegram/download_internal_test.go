@@ -15,7 +15,7 @@ import (
 
 const testMiB = int64(1 << 20)
 
-func readRange(t *testing.T, ctx context.Context, obj fs.Object, off, end int64) []byte {
+func readRange(ctx context.Context, t *testing.T, obj fs.Object, off, end int64) []byte {
 	t.Helper()
 	rc, err := obj.Open(ctx, &fs.RangeOption{Start: off, End: end - 1})
 	require.NoError(t, err)
@@ -85,7 +85,7 @@ func TestPlanReadsProperties(t *testing.T) {
 	}
 }
 
-func threePartObject(t *testing.T, ctx context.Context, fake *fakeTG) (*Fs, fs.Object, []byte) {
+func threePartObject(ctx context.Context, t *testing.T, fake *fakeTG) (*Fs, fs.Object, []byte) {
 	t.Helper()
 	opt := storeOptions(t)
 	opt.ChunkSize = 1 << 20
@@ -103,12 +103,12 @@ func TestOpenRanges(t *testing.T) {
 	ctx := t.Context()
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	_, obj, data := threePartObject(t, ctx, fake)
+	_, obj, data := threePartObject(ctx, t, fake)
 	size := int64(len(data))
 
 	check := func(off, end int64) {
 		t.Helper()
-		got := readRange(t, ctx, obj, off, end)
+		got := readRange(ctx, t, obj, off, end)
 		require.Equal(t, data[off:end], got, "range [%d,%d)", off, end)
 	}
 
@@ -152,7 +152,7 @@ func TestOpenRefreshesFileReference(t *testing.T) {
 	msgsBefore := fake.callCount(mGetMessages)
 
 	fake.expireRefs = true
-	require.Equal(t, data[:4096], readRange(t, ctx, obj, 0, 4096))
+	require.Equal(t, data[:4096], readRange(ctx, t, obj, 0, 4096))
 	require.Equal(t, msgsBefore+1, fake.callCount(mGetMessages))
 
 	after, err := f.s.ix().Parts(ctx, id)
@@ -192,7 +192,7 @@ func TestOpenRefreshesFileReferenceOncePerPart(t *testing.T) {
 
 	fake.expireRefs = true
 	before := fake.callCount(mGetMessages)
-	require.Equal(t, data, readRange(t, ctx, obj, 0, 3*testMiB))
+	require.Equal(t, data, readRange(ctx, t, obj, 0, 3*testMiB))
 	require.Equal(t, before+1, fake.callCount(mGetMessages),
 		"every span of one part must share one refresh")
 }
@@ -249,7 +249,7 @@ func TestOpenCloseEarlyNoLeak(t *testing.T) {
 	ctx := t.Context()
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	_, obj, _ := threePartObject(t, ctx, fake)
+	_, obj, _ := threePartObject(ctx, t, fake)
 
 	baseline := runtime.NumGoroutine()
 	rc, err := obj.Open(ctx)
@@ -268,9 +268,9 @@ func TestOpenTransientRetried(t *testing.T) {
 	ctx := t.Context()
 	fake := newFakeTG(t)
 	postStoreGenesis(t, fake)
-	_, obj, data := threePartObject(t, ctx, fake)
+	_, obj, data := threePartObject(ctx, t, fake)
 
 	fake.failNext[mGetFile] = []error{tgErr(500, "RPC_CALL_FAIL", 0)}
-	require.Equal(t, data[:4096], readRange(t, ctx, obj, 0, 4096))
+	require.Equal(t, data[:4096], readRange(ctx, t, obj, 0, 4096))
 	require.Equal(t, 2, fake.callCount(mGetFile), "the pacer retried the span")
 }

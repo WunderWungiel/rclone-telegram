@@ -33,7 +33,7 @@ func TestSendSetsStableRandomID(t *testing.T) {
 	opt := storeOptions(t)
 	api := &sendRecorder{fakeTG: newFakeTG(t)}
 	api.failNext[mSendMessage] = []error{tgErr(500, "RPC_CALL_FAIL", 0)}
-	s := testStore(t, t.Context(), &opt, api)
+	s := testStore(t.Context(), t, &opt, api)
 	m := s.begin()
 	defer s.end(m)
 	msg, err := s.send(t.Context(), m, storeDir("dir"), nil)
@@ -53,7 +53,7 @@ func TestSendAmbiguousNoDuplicate(t *testing.T) {
 			opt := storeOptions(t)
 			fake := newFakeTG(t)
 			fake.dropReplyNext[mSendMedia] = 1
-			s := testStore(t, ctx, &opt, fake)
+			s := testStore(ctx, t, &opt, fake)
 			m := s.begin()
 			defer s.end(m)
 			rec := record.Record{K: record.KindPart, ID: record.NewID(), PartSize: 1}
@@ -92,7 +92,7 @@ func TestSendDuplicateAfterDeletionStops(t *testing.T) {
 	opt := storeOptions(t)
 	api := &deletedSendReply{fakeTG: newFakeTG(t)}
 	api.dropReplyNext[mSendMessage] = 1
-	s := testStore(t, ctx, &opt, api)
+	s := testStore(ctx, t, &opt, api)
 	m := s.begin()
 	defer s.end(m)
 	_, err := s.send(ctx, m, storeDir("dir"), nil)
